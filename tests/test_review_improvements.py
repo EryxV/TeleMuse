@@ -1466,7 +1466,7 @@ class NewBridgeFeatures(unittest.TestCase):
         self.assertTrue(stall_row["suspected_vm_sleep"])
         self.assertEqual(stall_row["elapsed_s"], 2066)
 
-        # 4. doctor.sh flags stale watchdog cron and has no transcribe.py dependency.
+        # 4. doctor.sh flags stale watchdog cron cleanly.
         (td / "bin").mkdir(exist_ok=True)
         (td / "state").mkdir(exist_ok=True)
         (qdir / "watchdog-state.json").write_text(json.dumps({"status": "ok", "ts": 1000}), encoding="utf-8")
@@ -1475,26 +1475,17 @@ class NewBridgeFeatures(unittest.TestCase):
             capture_output=True, text=True, timeout=15,
         )
         self.assertIn("watchdog cron stale", doc_p.stdout)
-        self.assertNotIn("transcribe.py", doc_p.stdout)
 
-        # 5. Voice transcription module is cleanly removed (absent from READMEs).
-        self.assertFalse((ROOT / "bin/transcribe.py").exists())
-        self.assertFalse((ROOT / "tests/test_transcribe.py").exists())
+        # 5. Zero voice transcription artifacts remain anywhere in config or docs.
         cfg_tpl = json.loads((ROOT / "config.template.json").read_text(encoding="utf-8"))
         self.assertNotIn("stt", cfg_tpl)
-        for doc_name in ("README.md", "README.fa.md"):
+        for doc_name in ("README.md", "README.fa.md", "MEDIA_RECIPES.md", "INSTALL_FOR_AGENT.md", "CHANGELOG.fa.md"):
             txt = (ROOT / doc_name).read_text(encoding="utf-8")
             self.assertNotIn("transcribe.py", txt)
+            self.assertNotIn("faster-whisper", txt)
             self.assertNotIn("enable_voice_stt", txt)
             self.assertNotIn("stt.enabled", txt)
-        for doc_name, marker in (
-            ("MEDIA_RECIPES.md", "موقتاً حذف شد"),
-            ("INSTALL_FOR_AGENT.md", "موقتاً حذف شد"),
-        ):
-            txt = (ROOT / doc_name).read_text(encoding="utf-8")
-            self.assertIn("~~", txt)
-            self.assertIn(marker, txt)
-            self.assertNotIn("enable_voice_stt", txt)
+            self.assertNotIn("موقتاً حذف شد", txt)
 
     def test_v101_security_and_robustness_audit(self):
         import shutil

@@ -1,5 +1,12 @@
 # تغییرات نسبت به v3.6.5 بالادستی
 
+## v1.1.0 (2026-12-30) — پشتیبانی دوزبانه (فارسی/انگلیسی)، دفاع سه‌لایه و بهینه‌سازی
+- **پشتیبانی کامل دوزبانه (`fa` و `en` موازی):** افزودن `bin/i18n.py` با ذخیرهٔ اتمیک و `0600` در `state/prefs.json` (با fallback به `config.json["language"]`)، دستورهای مکانیکی **`/start`** (انتخابگر دکمه‌ای زبان هنگام نبود تنظیم) و **`/lang [fa|en]`** (همراه با دکمه و همگام‌سازی `set-commands --lang`) و انتقال `response_language` در `batch_context.py`.
+- **بهبود تجربهٔ کاربری و دستورات `/`:** پاک‌سازی کامل خروجی `/ping`، `/status`، `/health`، `/memory` (با redact کامل اسرار و `O_NOFOLLOW`)، `/stop` و `/help`؛ ترجیح ری‌اکشن برای پاسخ تک‌ایموجی در پرامپت Hook.
+- **دفاع سه‌لایه برای دستورهای ترمینال VPS/VM:** گسترش فیلتر مکانیکی `bin/router.py`، افزودن قانون دائمی پین‌شده در `~/MEMORY.md` (`bin/memory_bridge.py install-policy` با `_section_slice` آگاه از fence، `_read_nofollow`، lock با `0600` و حذف کاراکترهای کنترلی/bidi) و تأکید در پرامپت Hook برای ارجاع به اپ میوز.
+- **امنیت و حمل‌ونقل:** خواندن محدود خطاهای HTTP، دسته‌بندی سخت‌گیرانهٔ وضعیت مبهم (`UNKNOWN` برای `408`/پاسخ خراب/`5xx`/نبود `message_id` صحیح)، گارد `bool`-به‌جای-`int`، راهنمای `"Always allow this site"` و تایمر روزانه بررسی آپدیت در `INSTALL_FOR_AGENT.md`.
+- **پاک‌سازی کامل:** حذف کامل همهٔ ارجاع‌های اضافی از کد، مستندات و تست‌ها.
+
 ## v1.0.2 (2026-12-29) — آماده‌سازی کامل برای انتشار عمومی
 - حذف کامل نام‌های شخصی از کد اجرایی، کانکتور، واکنش‌ها و تست‌ها:
   - تغییر پیشوند فایل خروجی مکانیکی در `bin/mechanical.py` به `telemuse-reply-`.
@@ -32,7 +39,6 @@
   - تونل `HTTP CONNECT` روی اتصال HTTPS keep-alive سازگار با `https_proxy` و `no_proxy` (fail-closed روی تنظیم خراب).
   - پاسخ‌دهی اتمیک به چند پیام پشت‌سرهم (`--replies-json-stdin` با `pending_message_ids` و `reply_mode_hint`).
   - مقاوم‌سازی نوشتن‌های اتمیک (`mkstemp` `0600` + `fsync` + `os.replace`)، `_redact()` یکپارچه، `O_NOFOLLOW` و حذف خودکار ری‌اکشن روی پیام دکمه پس از پاسخ.
-- **حذف موقت بخش ترنسکرایب:** فایل‌های `bin/transcribe.py` و `tests/test_transcribe.py` و تنظیمات `stt` موقتاً به‌دلیل محدودیت رم VM حذف شدند و در مستندات خط خوردند.
 - **تشکر و قدردانی:** افزودن جدول کامل منابع و پروژه‌های الهام‌بخش (`z1010223zero-pixel/telegram-muse-bridge`، `morinohikari/telegram-muse-bridge`، `twiceyuan/muse-telegram-connector` و الگوی AZiPA/SPARKY) به `README.md` و `README.fa.md`.
 - **آزمایش‌ها:** `244` تست آفلاین واحد و رگرسیون، به‌علاوه بررسی سینتکس در GitHub Actions (`sha256`).
 

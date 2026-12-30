@@ -4,7 +4,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/EryxV/TeleMuse/actions/workflows/ci.yml/badge.svg)](https://github.com/EryxV/TeleMuse/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/EryxV/TeleMuse)](https://github.com/EryxV/TeleMuse/releases/tag/v1.0.0)
+[![Release](https://img.shields.io/github/v/release/EryxV/TeleMuse)](https://github.com/EryxV/TeleMuse/releases/tag/v1.1.0)
 [![Security: DM-only](https://img.shields.io/badge/access-owner%20DM--only-2ea44f.svg)](#security-model)
 
 [مستندات فارسی (Persian)](README.fa.md) · [Agent Install Guide](INSTALL_FOR_AGENT.md) · [Media Recipes](MEDIA_RECIPES.md) · [Connector Spec](custom-connectors/custom.telegram-bot/CONNECTOR.md)

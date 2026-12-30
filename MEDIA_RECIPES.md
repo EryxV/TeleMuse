@@ -63,13 +63,8 @@ python3 -S ~/workspace/telegram-bridge/bin/media-fetch.py --lookup-message-id <m
     ```json
     [[{"text":"📝 خلاصه بیشتر","action":"doc_summary_more:<message_id>"},{"text":"🌐 ترجمه","action":"doc_translate:<message_id>"}]]
     ```
-- **`voice` / `audio` — ~~رونویسی محلی با `transcribe.py`~~ *(موقتاً حذف شد / Temporarily removed)*:**
-  Local voice transcription was temporarily removed from TeleMuse because
-  running `faster-whisper` + a CTranslate2 model is not worthwhile on
-  RAM-constrained Muse VMs (and `ffmpeg` alone cannot transcribe speech).
-  Download the file safely with `media-fetch.py` if needed, then reply
-  honestly using `media_duration` (e.g. «پیام صوتی X ثانیه‌ای رسید ولی قابلیت
-  تبدیل وویس به متن موقتاً حذف شده است»). Never invent a transcript.
+- **`voice` / `audio`:** Download safely with `media-fetch.py` if needed, then
+  acknowledge receipt using `media_duration` (or title/duration metadata).
 - **`location` / `venue` / `contact` / `poll` / `dice` / `story`:** Answer from
   the summary field already in the payload (`[موقعیت]`، `[نظرسنجی: سؤال]`،
   `[تاس 🎲=۴]`، `[مخاطب: نام]`).

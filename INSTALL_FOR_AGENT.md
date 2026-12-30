@@ -277,15 +277,6 @@ duplicates or overwrites existing memory).
 
 ---
 
-## ~~Optional Step — Local Voice Transcription (STT)~~ *(Temporarily Removed / موقتاً حذف شد)*
-
-> Local voice transcription (`bin/transcribe.py`) was **temporarily removed**
-> from TeleMuse to keep the bridge lean with zero extra packages or RAM usage.
-> Voice messages are still received safely and answered honestly with their
-> duration. Do **not** install `faster-whisper` or download any model.
-
----
-
 ## Updating Later
 
 1. Back up `config.json` and `state/` with `bin/backup-restore.sh backup`.
@@ -323,7 +314,6 @@ duplicates or overwrites existing memory).
   `watchdog-state.json`. Without the 2-minute cron running
   `bash ~/workspace/telegram-bridge/bin/watchdog.sh`, deep VM sleep can delay
   polling for hours (messages are delayed, never lost).
-- ~~**Voice STT not ready**~~ — **Temporarily removed / موقتاً حذف شد.**
 - **Pause temporarily without uninstalling:**
   Create `~/workspace/telegram-bridge/queue/bridge.stop` to pause polling
   cleanly; remove it to resume.

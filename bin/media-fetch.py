@@ -108,8 +108,8 @@ KIND_DEFAULT_EXT = {
 HINTS = {
     "photo": "Inspect the downloaded image directly (read local_path) before replying.",
     "animation": "GIF/animation: extract frames with bin/media-frames.py and read them; a .gif can also be read directly.",
-    "voice": "Voice transcription is temporarily removed from TeleMuse; acknowledge receipt honestly with media duration (never invent a transcript).",
-    "audio": "Voice/audio transcription is temporarily removed from TeleMuse; acknowledge receipt honestly with title/duration metadata (never invent a transcript).",
+    "voice": "Download safely if needed and reply using media_duration metadata.",
+    "audio": "Download safely if needed and reply using title/duration metadata.",
     "sticker": "Read the sticker image directly; for .webm extract frames with bin/media-frames.py.",
     "document": "Extract text with bin/doc-extract.py (txt/pdf/docx/xlsx/...); read images directly; never execute or unzip it.",
     "video": "Extract up to 3 frames with bin/media-frames.py and read them.",
