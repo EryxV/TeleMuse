@@ -279,13 +279,29 @@ duplicates or overwrites existing memory).
 
 ## Updating Later
 
-1. Back up `config.json` and `state/` with `bin/backup-restore.sh backup`.
-2. Pull the latest changes in `~/workspace/telegram-bridge`.
-3. Re-run Step 2 tests and Step 4 copy (so installed `telegram_bot.py` matches
-   the new `sha256`).
-4. Review diffs in `hooks/telegram-bridge.template.json` before updating
-   `~/hooks/definitions/telegram-bridge.json`.
-5. Run `bash ~/workspace/telegram-bridge/bin/doctor.sh`.
+Paste-ready update prompt for users:
+
+```text
+Update my existing TeleMuse installation from https://github.com/EryxV/TeleMuse by following "Updating Later" in INSTALL_FOR_AGENT.md strictly. Back up config.json and state/ first, preserve owner_id and state/prefs.json, sync telegram_bot.py (sha256 match), run memory_bridge.py install-policy, show any hook-template diff before updating the live hook, run unit tests + doctor.sh + set-commands, and summarize what changed. Never ask for or print secrets.
+```
+
+Steps to execute:
+
+1. Back up `config.json` and `state/` (including `state/prefs.json`) with
+   `bash ~/workspace/telegram-bridge/bin/backup-restore.sh backup`.
+2. Pull the latest release/changes in `~/workspace/telegram-bridge` (after user
+   confirmation inside the Muse app).
+3. Re-run Step 2 offline tests and Step 4 copy (so installed `telegram_bot.py`
+   matches the new `sha256`).
+4. Run `python3 -S ~/workspace/telegram-bridge/bin/memory_bridge.py install-policy`
+   (idempotent; ensures Layer 2 terminal-refusal policy is present and pinned
+   in `~/MEMORY.md`).
+5. Review diffs in `hooks/telegram-bridge.template.json` before updating
+   `~/hooks/definitions/telegram-bridge.json`, and ask before applying changes.
+6. Run `bash ~/workspace/telegram-bridge/bin/doctor.sh` and sync Telegram's bot
+   menu with `python3 -S ~/workspace/custom-connectors/custom.telegram-bot/bin/telegram_bot.py set-commands --lang <fa|en>`
+   (matching the user's saved language in `state/prefs.json`).
+7. Briefly summarize the new version and key changes for the user.
 
 ---
 

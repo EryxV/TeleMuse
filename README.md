@@ -54,6 +54,19 @@ Ask me for the Secure Vault token prompt at Step 5 (never ask for the token in c
 > **Never paste your Telegram bot token into chat.** If exposed, revoke it immediately with `/revoke` in `@BotFather`.
 > When Muse shows permission prompts for **`telegram.org`** or **`api.telegram.org`**, **you** (the user, not the agent) must select **"Always allow this site"** so the bridge isn't blocked waiting for approval.
 
+### Updating Existing Installations
+
+Already using TeleMuse? Paste this prompt into your Muse chat:
+
+```text
+Update my existing TeleMuse installation from https://github.com/EryxV/TeleMuse by following the "Updating Later" section of INSTALL_FOR_AGENT.md strictly.
+- Back up config.json and state/ first (keep my owner_id, language, and custom settings untouched).
+- Pull the latest release/main, copy the updated telegram_bot.py connector so sha256 matches, and run memory_bridge.py install-policy (idempotent Layer 2 rule).
+- Review any diff in hooks/telegram-bridge.template.json before updating ~/hooks/definitions/telegram-bridge.json and ask me before applying changes.
+- Run the offline unit tests and bin/doctor.sh, sync bot commands with set-commands, and summarize what changed.
+- Never ask for my bot token in chat and never print secrets.
+```
+
 See [INSTALL_FOR_AGENT.md](INSTALL_FOR_AGENT.md) for the complete install, update, and troubleshooting runbook.
 
 ## Architecture

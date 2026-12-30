@@ -55,6 +55,19 @@ TeleMuse رو از https://github.com/EryxV/TeleMuse نصب کن و دقیقاً
 > **هرگز توکن بات تلگرام را در چت نفرستید.** اگر لو رفت فوراً با `/revoke` در `@BotFather` باطلسش کنید.
 > هنگام نمایش درخواست مجوز برای **`telegram.org`** و **`api.telegram.org`**، **شخص کاربر** (نه ایجینت) باید گزینهٔ **"Always allow this site"** را انتخاب کند تا پل برای دریافت و ارسال پیام متوقف نشود.
 
+### آپدیت نسخهٔ قبلی
+
+اگر قبلاً TeleMuse را نصب کرده‌اید، این پرامپت را به میوز بدهید:
+
+```text
+نصب فعلی TeleMuse من رو از https://github.com/EryxV/TeleMuse دقیقاً طبق بخش «Updating Later» فایل INSTALL_FOR_AGENT.md آپدیت کن.
+- اول از config.json و state/ بکاپ بگیر و owner_id، زبان و تنظیمات شخصی من رو دست‌نخورده نگه دار.
+- آخرین نسخه/تغییرات رو بگیر، telegram_bot.py جدید رو کپی کن تا sha256 هماهنگ بشه و memory_bridge.py install-policy رو اجرا کن (idempotent).
+- قبل از تغییر ~/hooks/definitions/telegram-bridge.json، تفاوت‌هاش رو با hooks/telegram-bridge.template.json نشون بده و ازم تأیید بگیر.
+- تست‌های آفلاین، bin/doctor.sh و set-commands رو اجرا کن و در پایان خلاصهٔ تغییرات جدید رو بگو.
+- هیچ‌وقت توکن بات رو در چت نخواه و هیچ رازی چاپ نکن.
+```
+
 راهنمای کامل نصب/آپدیت/عیب‌یابی در [INSTALL_FOR_AGENT.md](INSTALL_FOR_AGENT.md) است.
 
 ## معماری
