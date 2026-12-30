@@ -4,7 +4,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/EryxV/TeleMuse/actions/workflows/ci.yml/badge.svg)](https://github.com/EryxV/TeleMuse/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/EryxV/TeleMuse)](https://github.com/EryxV/TeleMuse/releases/tag/v1.2.0)
+[![Release](https://img.shields.io/github/v/release/EryxV/TeleMuse)](https://github.com/EryxV/TeleMuse/releases/tag/v1.3.0)
 [![Security: DM-only](https://img.shields.io/badge/access-owner%20DM--only-2ea44f.svg)](#security-model)
 
 [مستندات فارسی (Persian)](README.fa.md) · [Agent Install Guide](INSTALL_FOR_AGENT.md) · [Media Recipes](MEDIA_RECIPES.md) · [Connector Spec](custom-connectors/custom.telegram-bot/CONNECTOR.md)
@@ -12,7 +12,7 @@
 TeleMuse connects your private Telegram bot to your Muse agent inside the Muse VM using Muse's official Hook mechanism and Telegram's official Bot API. No external server, no VPS, no Bluetooth pairing, and no unofficial protocol.
 
 > [!IMPORTANT]
-> TeleMuse is intentionally **single-owner, private-DM, and fail-closed**. Groups, strangers, edited messages, and threads are dropped by design.
+> TeleMuse is **single-owner and fail-closed by default (private DM-only)**. Groups stay completely blocked until the owner explicitly runs `/install` inside a group, which enables **strictly isolated, chat-only mode** (no files, no buttons, no `MEMORY.md`, no terminal/DM commands).
 
 ## Key Features
 
@@ -35,7 +35,9 @@ TeleMuse connects your private Telegram bot to your Muse agent inside the Muse V
 ### Bidirectional Shared Memory & UX
 - **Main chat <-> Telegram memory:** A capped digest of `~/MEMORY.md` (max 6,000 chars) attaches to every wake while preserving the newest `## Learned via Telegram` entries. Durable rules stated in the owner's own DM words are written back via `bin/memory_bridge.py remember` after exact-quote verification, forward/via-bot rejection, secret blocking, and exact-note dedupe.
 - **Zero placeholder text:** No fake "working..." messages. Inbound messages get an instant contextual reaction (word-boundary matched across Persian and English within Telegram's 73 allowed emojis) plus continuous typing (`typing_keeper.py`).
-- **Instant mechanical commands:** `/ping`, `/status`, `/health`, `/memory`, `/stop`, and `/help` run without waking the model, separating model vs. mechanical latency and reporting `dead-letter`, `warm`, and `bridge.stop` state.
+- **Instant mechanical commands:** `/start`, `/lang`, `/ping`, `/status`, `/health`, `/memory`, `/groups`, `/stop`, and `/help` run without waking the model, separating model vs. mechanical latency and reporting `dead-letter`, `warm`, and `bridge.stop` state. The command menu is scoped strictly to the owner's private DM (clearing `default`, `all_private_chats`, `all_group_chats`, and `all_chat_administrators`).
+- **Opt-in chat-only group mode:** Send `/install` in a group (owner only, non-anonymous, non-forwarded) so anyone can chat via reply or `@bot_username`. Strictly isolated from owner DM history, `~/MEMORY.md`, files, buttons, callbacks, and system commands. Owner controls include `/disablefor <id|@user>`, `/enablefor <id|@user>`, `/disableall` (temporary pause preserving blocklist & history), `/uninstall` (full removal + local purge), and DM `/groups` / remote `/uninstall -100...`. Includes a bounded per-group ambient context buffer (last 10 unmentioned messages, 2h TTL, sanitized `untrusted: true`), per-group/per-user rate limiting, and supergroup migration (`migrate_to_chat_id`). *(Note: for plain `@mention` triggers and ambient context on a non-admin bot, disable Privacy Mode via `@BotFather` `/setprivacy` → Disable and re-add the bot; replies always work either way.)*
+- **Write-first `~/MEMORY.md` & sidecar pointer:** `memory_bridge.py` tries writing directly to `~/MEMORY.md` first (atomic replace preserving non-world-writable mode, or verified in-place `O_NOFOLLOW`/`st_nlink == 1`/inode-matched write with alt lock when `~` is read-only but `~/MEMORY.md` itself is writable), and falls back cleanly to `state/security_policy.md` and `state/learned_memory.md` (`0600`) only when OS permissions genuinely deny access. `print-pointer` outputs the `## TeleMuse Sidecar Memory` snippet so main-chat Muse reads both sidecars too.
 - **Rich formatting, RTL wrap, drafts & media:** Markdown-to-HTML with plain-text fallback, optional code-fence-safe `rtl_wrap` (`U+200F` RLM via `--rtl-wrap` or `features.rtl_wrap`), automatic `sendRichMessage` for long replies/tables, ephemeral `send-draft` / `send-rich-draft` previews, `.txt`/`.md` export buttons backed by a SHA-256 archive, full bidirectional media (photos, GIFs, stickers with honest `.tgs` thumbnails, video, voice, audio, albums), and bounded document extraction (`txt`, `md`, `csv`, `json`, `rtf`, `pdf`, `docx`, `xlsx`, `pptx`, `odt`, `epub`).
 
 ## Quick Start (Install with Muse)

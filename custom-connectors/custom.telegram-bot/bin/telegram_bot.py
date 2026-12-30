@@ -108,11 +108,127 @@ def owner_id():
     return oid if isinstance(oid, int) and not isinstance(oid, bool) and oid > 0 else None
 
 
+def bridge_base_dir():
+    return os.path.dirname(os.path.abspath(BRIDGE_CONFIG))
+
+
+def _is_group_chat_id(chat_id):
+    return isinstance(chat_id, int) and not isinstance(chat_id, bool) and chat_id < 0
+
+
+def is_installed_group(chat_id):
+    """Fail-closed check against <base_dir>/state/groups.json (enabled != False) and static config."""
+    try:
+        cid = int(chat_id) if not isinstance(chat_id, bool) else None
+    except (TypeError, ValueError):
+        return False
+    if not _is_group_chat_id(cid):
+        return False
+    gpath = os.path.join(bridge_base_dir(), "state", "groups.json")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(gpath, flags)
+        try:
+            st = os.fstat(fd)
+            if stat.S_ISREG(st.st_mode) and st.st_size <= 256 * 1024:
+                raw = os.read(fd, 256 * 1024 + 1)
+                if len(raw) <= 256 * 1024:
+                    data = json.loads(raw.decode("utf-8"))
+                    groups = data.get("groups") if isinstance(data, dict) else None
+                    if isinstance(groups, dict):
+                        rec = groups.get(str(cid))
+                        if isinstance(rec, dict) and rec.get("chat_id") == cid:
+                            # Explicit enabled=false overrides even static allowlist.
+                            return rec.get("enabled", True) is not False
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        pass
+    static = _bridge_security().get("allowed_group_ids")
+    if isinstance(static, list) and cid in static and _is_group_chat_id(cid):
+        return True
+    return False
+
+
+def is_allowed_chat(chat_id):
+    """True for owner DM or installed chat-only group."""
+    oid = owner_id()
+    if oid is None or isinstance(chat_id, bool):
+        return False
+    try:
+        cid = int(chat_id)
+    except (TypeError, ValueError):
+        return False
+    return cid == oid or is_installed_group(cid)
+
+
 def require_owner_chat(chat_id):
     oid = owner_id()
     if oid is None or str(chat_id) != str(oid):
         print("error: DM-only bridge: chat_id must equal configured owner_id", file=sys.stderr)
         sys.exit(2)
+
+
+def require_authorized_chat(chat_id):
+    if not is_allowed_chat(chat_id):
+        print("error: chat_id is neither owner_id nor an installed group", file=sys.stderr)
+        sys.exit(2)
+
+
+def _is_allowed_update(u, oid):
+    """Allow owner DM updates (messages/callbacks) or installed/installable group messages."""
+    if not isinstance(u, dict) or oid is None:
+        return False
+    msg = u.get("message")
+    if isinstance(msg, dict):
+        chat = msg.get("chat") or {}
+        sender = msg.get("from") or {}
+        cid = chat.get("id")
+        ctype = chat.get("type")
+        fid = sender.get("id")
+        if (
+            cid == oid
+            and ctype == "private"
+            and fid == oid
+            and not sender.get("is_bot")
+        ):
+            return True
+        if (
+            ctype in ("group", "supergroup")
+            and _is_group_chat_id(cid)
+            and msg.get("edit_date") is None
+        ):
+            # Supergroup migration service event for an already-installed group.
+            mig_to = msg.get("migrate_to_chat_id")
+            if _is_group_chat_id(mig_to) and is_installed_group(cid):
+                return True
+            if (
+                not isinstance(fid, int) or isinstance(fid, bool) or fid <= 0
+                or fid in (777000, 1087968824)
+                or sender.get("is_bot")
+            ):
+                return False
+            if is_installed_group(cid):
+                return True
+            txt = str(msg.get("text") or "").lstrip()
+            if fid == oid and re.match(
+                r"^/(install|uninstall|disableall|disablefor|enablefor)(?:@[A-Za-z0-9_]+)?(?:\s|$)",
+                txt, re.IGNORECASE,
+            ):
+                return True
+        return False
+    # Callbacks remain strictly owner DM only.
+    cb = u.get("callback_query")
+    if isinstance(cb, dict):
+        cmsg = cb.get("message") or {}
+        return (
+            (cb.get("from") or {}).get("id") == oid
+            and not (cb.get("from") or {}).get("is_bot")
+            and (cmsg.get("chat") or {}).get("id") == oid
+            and (cmsg.get("chat") or {}).get("type") == "private"
+            and cmsg.get("message_thread_id") is None
+        )
+    return False
 
 
 def _validated_roots(key, defaults):
@@ -1898,9 +2014,20 @@ def main():
     if owner_id() is None:
         # Every operational command requires a configured owner.
         print("error: owner_id not configured (fail-closed)", file=sys.stderr); sys.exit(2)
+    GROUP_CHAT_COMMANDS = ("send-message", "send-rich", "send-chat-action", "react")
     if hasattr(args, "chat_id"):
-        require_owner_chat(args.chat_id)
-    if getattr(args, "message_thread_id", None) is not None:
+        if args.command in GROUP_CHAT_COMMANDS:
+            require_authorized_chat(args.chat_id)
+        else:
+            require_owner_chat(args.chat_id)
+    _target_is_group = (
+        hasattr(args, "chat_id")
+        and str(args.chat_id) != str(owner_id())
+        and is_installed_group(args.chat_id)
+    )
+    if _target_is_group and args.command in ("send-message", "send-rich") and getattr(args, "buttons_json", None):
+        print("error: inline buttons are disabled in group mode", file=sys.stderr); sys.exit(2)
+    if getattr(args, "message_thread_id", None) is not None and not _target_is_group:
         print("error: threads are disabled in DM-only mode", file=sys.stderr); sys.exit(2)
 
     if args.command == "get-me":
@@ -1925,27 +2052,8 @@ def main():
                 (u.get("update_id") for u in updates if isinstance(u, dict)
                  and isinstance(u.get("update_id"), int)
                  and not isinstance(u.get("update_id"), bool)), default=None)
-            # Only owner DM messages/callbacks leave the helper; other chats
-            # are dropped here so non-owner content never reaches the worker.
-            def _owner_dm(u):
-                if not isinstance(u, dict):
-                    return False
-                msg = u.get("message")
-                if isinstance(msg, dict):
-                    return ((msg.get("chat") or {}).get("id") == oid
-                            and (msg.get("chat") or {}).get("type") == "private"
-                            and (msg.get("from") or {}).get("id") == oid
-                            and not (msg.get("from") or {}).get("is_bot"))
-                cb = u.get("callback_query")
-                if isinstance(cb, dict):
-                    cmsg = cb.get("message") or {}
-                    return ((cb.get("from") or {}).get("id") == oid
-                            and not (cb.get("from") or {}).get("is_bot")
-                            and (cmsg.get("chat") or {}).get("id") == oid
-                            and (cmsg.get("chat") or {}).get("type") == "private"
-                            and cmsg.get("message_thread_id") is None)
-                return False
-            result["result"] = [u for u in updates if _owner_dm(u)]
+            # Only owner DM messages/callbacks and installed/installable group messages leave the helper.
+            result["result"] = [u for u in updates if _is_allowed_update(u, oid)]
     elif args.command == "send-message":
         result = send_text(
             args.chat_id,
@@ -2212,6 +2320,7 @@ def main():
                 {"command": "status", "description": "Queue & conversation status"},
                 {"command": "health", "description": "Bridge health & watchdog"},
                 {"command": "memory", "description": "Learned Telegram rules"},
+                {"command": "groups", "description": "Installed chat-only groups"},
                 {"command": "stop", "description": "Cancel current reply"},
                 {"command": "help", "description": "Show command help"},
             ]
@@ -2223,13 +2332,19 @@ def main():
                 {"command": "status", "description": "وضعیت صف و گفتگو"},
                 {"command": "health", "description": "سلامت پل و صف"},
                 {"command": "memory", "description": "قانون‌های یادگرفته‌شده از تلگرام"},
+                {"command": "groups", "description": "گروه‌های نصب‌شده"},
                 {"command": "stop", "description": "توقف پاسخ در حال آماده‌سازی"},
                 {"command": "help", "description": "راهنمای دستورها"},
             ]
-        # Clear global and group scopes so the command menu only appears in
-        # the owner's private DM (DM-only privacy).
-        call("deleteMyCommands", {"scope": {"type": "default"}})
-        call("deleteMyCommands", {"scope": {"type": "all_group_chats"}})
+        # Clear ALL non-owner scopes so system commands (/memory, /status, etc.)
+        # only ever appear in the owner's private DM menu.
+        for _scope in (
+            {"type": "default"},
+            {"type": "all_private_chats"},
+            {"type": "all_group_chats"},
+            {"type": "all_chat_administrators"},
+        ):
+            call("deleteMyCommands", {"scope": _scope})
         result = call("setMyCommands", {
             "commands": cmds,
             "scope": {"type": "chat", "chat_id": owner_id()},

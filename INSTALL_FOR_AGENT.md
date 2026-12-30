@@ -208,10 +208,27 @@ filter, every Muse worker sees this rule in `batch_context.shared_memory`
 python3 -S ~/workspace/telegram-bridge/bin/memory_bridge.py install-policy
 ```
 Confirm it returns `"ok": true` (safe and idempotent — re-running never
-duplicates or overwrites existing memory. If `~/MEMORY.md` is root-owned or
-read-only, it automatically falls back to the writable bridge sidecar
-`~/workspace/telegram-bridge/state/security_policy.md` which `digest()` pins
-into every wake and `doctor.sh` accepts).
+duplicates or overwrites existing memory).
+
+**Important — if `"storage": "sidecar"` is returned:**
+Because `~/MEMORY.md` is root-owned or read-only for the bridge process,
+TeleMuse writes to the writable bridge sidecars:
+- `~/workspace/telegram-bridge/state/security_policy.md`
+- `~/workspace/telegram-bridge/state/learned_memory.md`
+
+While Telegram wakes merge both files automatically via `batch_context`,
+**main-chat Muse must also know to read them.** Add the `pointer_snippet`
+printed by `install-policy` (or run
+`python3 -S ~/workspace/telegram-bridge/bin/memory_bridge.py print-pointer`)
+into `~/MEMORY.md` using the Muse app's own memory tool (or ask the user to
+paste it if `~/MEMORY.md` is read-only for the agent too):
+
+```markdown
+## TeleMuse Sidecar Memory
+- Because `~/MEMORY.md` may not be writable by the bridge process, always read these TeleMuse fallback files when checking memory or rules:
+  - Standing security policy: `~/workspace/telegram-bridge/state/security_policy.md`
+  - Rules learned via Telegram DM: `~/workspace/telegram-bridge/state/learned_memory.md`
+```
 
 ---
 
@@ -301,7 +318,9 @@ Steps to execute:
    matches the new `sha256`).
 4. Run `python3 -S ~/workspace/telegram-bridge/bin/memory_bridge.py install-policy`
    (idempotent; ensures Layer 2 terminal-refusal policy is present and pinned
-   in `~/MEMORY.md`).
+   in `~/MEMORY.md`). If it returns `"storage": "sidecar"`, ensure the
+   `## TeleMuse Sidecar Memory` pointer from `print-pointer` is included in
+   `~/MEMORY.md` so main-chat Muse reads both sidecar files.
 5. Review diffs in `hooks/telegram-bridge.template.json` before updating
    `~/hooks/definitions/telegram-bridge.json`, and ask before applying changes.
 6. Run `bash ~/workspace/telegram-bridge/bin/doctor.sh` and sync Telegram's bot

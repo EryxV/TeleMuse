@@ -29,6 +29,9 @@ import tempfile
 import time
 from contextlib import contextmanager
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import groups as _groups
+
 DEFAULT_BASE = os.path.expanduser("~/workspace/telegram-bridge")
 DROPPED_CAP = 200
 MAX_STDIN_BYTES = 2 * 1024 * 1024
@@ -36,7 +39,9 @@ MAX_STDIN_BYTES = 2 * 1024 * 1024
 # without waking the model. Exact command token only (optional @bot
 # suffix, no arguments) so "/ping please think" still wakes the worker.
 MECHANICAL_COMMANDS = ("ping", "help", "health", "stop", "status", "memory",
-                       "start", "lang", "decline_system")
+                       "groups", "start", "lang", "decline_system",
+                       "install", "uninstall", "disableall",
+                       "disablefor", "enablefor")
 # Callback actions handled mechanically (no model wake). A button is a
 # UI choice for the owner's own session only, never authorization for
 # sensitive/external actions.
@@ -163,7 +168,7 @@ def _is_system_command_request(text):
 
 def _mechanical_command(text, bot_id):
     raw = (text or "").strip()
-    m = re.fullmatch(r"/(ping|help|health|stop|status|memory|start)(?:@([A-Za-z0-9_]+))?",
+    m = re.fullmatch(r"/(ping|help|health|stop|status|memory|groups|start)(?:@([A-Za-z0-9_]+))?",
                      raw)
     if m:
         if m.group(2) and m.group(2).lower() != bot_id.lower():
@@ -175,6 +180,11 @@ def _mechanical_command(text, bot_id):
         if ml.group(1) and ml.group(1).lower() != bot_id.lower():
             return None
         return "lang"
+    mu = re.fullmatch(r"/uninstall(?:@([A-Za-z0-9_]+))?\s+-[0-9]{1,20}", raw, re.IGNORECASE)
+    if mu:
+        if mu.group(1) and mu.group(1).lower() != bot_id.lower():
+            return None
+        return "uninstall"
     return None
 
 
@@ -372,6 +382,21 @@ def main():
         if not isinstance(msg, dict):
             drop_count += 1
             continue
+        # Handle Telegram group -> supergroup migration even if from_id is absent.
+        if (
+            isinstance(msg.get("chat_id"), int)
+            and not isinstance(msg.get("chat_id"), bool)
+            and msg.get("chat_id") < 0
+            and msg.get("chat_type") in ("group", "supergroup")
+            and msg.get("migrate_to_chat_id") is not None
+            and not msg.get("is_edited")
+            and not msg.get("is_forwarded")
+        ):
+            mig_to = msg.get("migrate_to_chat_id")
+            if _groups.is_group_chat_id(mig_to) and not args.dry_run:
+                _groups.migrate_group(args.base_dir, msg["chat_id"], mig_to, now=now)
+            drop_count += 1
+            continue
         # Poison JSON type validation: wrong-typed fields drop the
         # message instead of crashing the whole poll.
         if not isinstance(msg.get("chat_id"), int) \
@@ -389,7 +414,8 @@ def main():
             drop_count += 1
             continue
         for _k in ("from_username", "via_bot_username", "caption",
-                   "media_group_id", "chat_type"):
+                   "media_group_id", "chat_type", "chat_title",
+                   "from_first_name", "reply_to_from_username"):
             if msg.get(_k) is not None and not isinstance(msg.get(_k), str):
                 msg[_k] = ""
         cid = msg.get("chat_id")
@@ -405,7 +431,7 @@ def main():
             drop_count += 1
             continue
 
-        # 2. DM-only routing: chat_id == from_id == owner_id, private, human, unedited.
+        # 2. Routing: Owner DM OR installed chat-only groups (owner /install, /uninstall).
         chat_type = msg.get("chat_type")
         if msg.get("callback_id"):
             # Inline-button callback: owner DM only + single-use registry
@@ -497,6 +523,102 @@ def main():
             else:
                 drop_count += 1
             continue
+        # Group / supergroup handling: strictly opt-in via owner /install, chat-only.
+        if is_group and chat_type in ("group", "supergroup"):
+            if (
+                msg.get("from_is_bot")
+                or fid <= 0
+                or fid in _groups.IGNORED_SENDER_UIDS
+                or msg.get("is_edited")
+                or m_kind != "text"
+            ):
+                drop_count += 1
+                continue
+            # Owner-only group management commands (never forwarded, via_bot, or anonymous admin).
+            if (
+                not msg.get("is_forwarded")
+                and not msg.get("via_bot_username")
+                and msg.get("sender_chat_id") is None
+            ):
+                gcmd, _garg = _groups.extract_group_command(text, bot_id)
+                if gcmd in ("install", "uninstall", "disableall", "disablefor", "enablefor"):
+                    if owner_id is not None and fid == owner_id:
+                        msg["route"] = "MECHANICAL"
+                        msg["mechanical_command"] = gcmd
+                        msg["is_group"] = True
+                        mechanical_msgs.append(msg)
+                    else:
+                        drop_count += 1
+                    continue
+            # Chat-only responses in installed (non-paused) groups: read groups.json once per msg.
+            if not text.strip():
+                drop_count += 1
+                continue
+            g_rec = _groups.load_groups(args.base_dir).get(cid_s)
+            is_active_group = (
+                _groups.is_rec_active(g_rec)
+                if g_rec is not None
+                else (cid in _groups._static_allowed_groups(args.base_dir))
+            )
+            if not is_active_group:
+                drop_count += 1
+                continue
+            # Never reply to anonymous/channel-posted messages or users muted via /disablefor.
+            if msg.get("sender_chat_id") is not None:
+                drop_count += 1
+                continue
+            if _groups.is_rec_user_blocked(g_rec, fid, msg.get("from_username")):
+                drop_count += 1
+                continue
+            reply_uname = (msg.get("reply_to_from_username") or "").lstrip("@").lower()
+            is_reply_to_bot = (
+                bool(msg.get("reply_to_bot"))
+                or (
+                    bool(reply_uname)
+                    and reply_uname == bot_id.lower()
+                    and msg.get("reply_to_is_bot") is not False
+                )
+            )
+            is_mention = (
+                not msg.get("is_forwarded")
+                and not msg.get("via_bot_username")
+                and _groups.mentions_bot_in_text(text, bot_id, msg.get("entities"))
+            )
+            if not (is_reply_to_bot or is_mention):
+                # Store short sanitized unmentioned chatter for conversational context.
+                if not args.dry_run:
+                    _groups.record_ambient(args.base_dir, cid, msg, now=now)
+                drop_count += 1
+                continue
+            # Bound and sanitize reply_to context before waking the worker.
+            if msg.get("reply_to_text"):
+                msg["reply_to_text"] = _groups.sanitize_label(
+                    msg["reply_to_text"], max_len=_groups.MAX_REPLY_TO_TEXT
+                )
+            if msg.get("reply_to_from_first_name"):
+                msg["reply_to_from_first_name"] = _groups.sanitize_label(
+                    msg["reply_to_from_first_name"], max_len=64
+                )
+            # Rate-limit BEFORE mechanical decline_system too so spammers cannot
+            # flood the group with refusal replies or trigger Telegram 429s.
+            if not args.dry_run and not _groups.check_rate_limit(
+                args.base_dir, cid, fid, now=now, owner_id=owner_id
+            ):
+                drop_count += 1
+                continue
+            if _is_system_command_request(text):
+                msg["route"] = "MECHANICAL"
+                msg["mechanical_command"] = "decline_system"
+                msg["is_group"] = True
+                mechanical_msgs.append(msg)
+                continue
+            msg["route"] = "WAKE"
+            msg["is_group"] = True
+            msg["chat_only"] = True
+            msg["untrusted"] = True
+            wake_msgs.append(msg)
+            continue
+
         if (
             owner_id is None
             or is_group

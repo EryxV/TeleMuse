@@ -1541,7 +1541,7 @@ class NewBridgeFeatures(unittest.TestCase):
             "poll_interval_secs": 5,
         }), encoding="utf-8")
         # Copy expected tool names as empty placeholders so only warnings occur.
-        for tool in ("i18n.py", "reply.py", "mechanical.py", "memory_bridge.py", "approval-store.py", "batch_context.py",
+        for tool in ("groups.py", "i18n.py", "reply.py", "mechanical.py", "memory_bridge.py", "approval-store.py", "batch_context.py",
                      "status.py", "reactions.py", "queue_store.py", "router.py", "typing_keeper.py",
                      "metrics.py", "notify.py", "media-fetch.py", "doc-extract.py", "media-frames.py",
                      "sent_archive.py", "warm-wait.sh"):

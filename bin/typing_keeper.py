@@ -118,7 +118,12 @@ def main():
                 if spec and spec.loader:
                     mod = importlib.util.module_from_spec(spec)
                     spec.loader.exec_module(mod)
-                    if mod.owner_id() == int(args.chat_id) and tid is None:
+                    allowed = (
+                        mod.is_allowed_chat(int(args.chat_id))
+                        if hasattr(mod, "is_allowed_chat")
+                        else (mod.owner_id() == int(args.chat_id))
+                    )
+                    if allowed and tid is None:
                         inproc_call = mod.call
             except Exception:
                 inproc_call = None

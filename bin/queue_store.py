@@ -21,6 +21,9 @@ import tempfile
 import time
 from contextlib import contextmanager
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import groups as _groups
+
 DEFAULT_QUEUE_DIR = os.path.expanduser("~/workspace/telegram-bridge/queue")
 DONE_HISTORY_CAP = 200
 DEAD_LETTER_CAP = 200
@@ -397,17 +400,38 @@ def _configured_owner():
     return oid if isinstance(oid, int) and not isinstance(oid, bool) and oid > 0 else None
 
 
-def _filter_owner_batches(items, owner_id):
-    """Drop non-owner messages from queued batches (legacy/injected queue)."""
+def _filter_owner_batches(items, owner_id, base_dir=None):
+    """Keep owner DM items and installed group text-chat items; drop all else."""
     if owner_id is None:
         return [], items
     kept, dropped = [], []
     for b in items:
-        msgs = [m for m in b.get("messages") or []
-                if m.get("chat_id") == owner_id and m.get("from_id") == owner_id
-                and m.get("chat_type") in (None, "private")
+        msgs = []
+        for m in b.get("messages") or []:
+            cid = m.get("chat_id")
+            fid = m.get("from_id")
+            ctype = m.get("chat_type")
+            if (
+                cid == owner_id and fid == owner_id
+                and ctype in (None, "private")
                 and not m.get("from_is_bot") and not m.get("is_edited")
-                and not m.get("callback_id") and m.get("message_thread_id") is None]
+                and not m.get("callback_id") and m.get("message_thread_id") is None
+            ):
+                msgs.append(m)
+            elif (
+                base_dir is not None
+                and _groups.is_installed_group(base_dir, cid)
+                and ctype in ("group", "supergroup")
+                and isinstance(fid, int) and not isinstance(fid, bool) and fid > 0
+                and fid not in _groups.IGNORED_SENDER_UIDS
+                and not _groups.is_user_blocked(base_dir, cid, fid, m.get("from_username"))
+                and m.get("sender_chat_id") is None
+                and not m.get("from_is_bot") and not m.get("is_edited")
+                and not m.get("callback_id")
+                and (m.get("media_kind") or "text") == "text"
+            ):
+                msgs.append(m)
+        # Callbacks are strictly owner DM only.
         cbs = [c for c in b.get("callbacks") or []
                if c.get("chat_id") == owner_id and c.get("from_id") == owner_id
                and c.get("chat_type") == "private"
@@ -424,13 +448,14 @@ def _filter_owner_batches(items, owner_id):
 def cmd_reclaim_and_list(queue_dir, now, reclaim_secs, owner_id=None, limit=20):
     pending_path = os.path.join(queue_dir, "pending.json")
     dl_path = os.path.join(queue_dir, "dead_letter.jsonl")
+    base_dir = os.path.dirname(os.path.abspath(queue_dir))
     with queue_lock(queue_dir):
         items = _load_pending(pending_path)
         before = _snapshot(items)
         diag = {}
         kept, dead = _reclaim_and_promote_unlocked(items, now, reclaim_secs, dl_path, diag=diag)
         owner = owner_id if owner_id is not None else _configured_owner()
-        kept, dropped = _filter_owner_batches(kept, owner)
+        kept, dropped = _filter_owner_batches(kept, owner, base_dir=base_dir)
         if dropped:
             _append_jsonl_fsync(dl_path, dropped, cap=DEAD_LETTER_CAP)
             diag["quarantined_non_owner"] = len(dropped)
@@ -521,19 +546,18 @@ def _text_burst_debouncing(kept_pending, now, debounce_secs):
 
 def _claim_items_unlocked(items, now, reclaim_secs, owner_id, limit, dl_path, debounce_secs=0.0):
     diag = {}
+    base_dir = os.path.dirname(os.path.dirname(os.path.abspath(dl_path)))
     kept, dead = _reclaim_and_promote_unlocked(items, now, reclaim_secs, dl_path, diag=diag)
     owner = owner_id if owner_id is not None else _configured_owner()
-    kept, dropped = _filter_owner_batches(kept, owner)
+    kept, dropped = _filter_owner_batches(kept, owner, base_dir=base_dir)
     if dropped:
         _append_jsonl_fsync(dl_path, dropped, cap=DEAD_LETTER_CAP)
         diag["quarantined_non_owner"] = len(dropped)
     if diag:
         print(json.dumps(diag), file=sys.stderr)
-    # Per-chat ordering (honest model): never claim a batch for a chat
-    # that already has a PROCESSING batch from an earlier wake, so two
-    # workers can never reply out of order. Batches claimed together in
-    # THIS call are one worker job (coalesced, boundaries preserved in
-    # the payload), so they do not block each other.
+    # Per-chat ordering AND strict DM/group context isolation: never claim
+    # batches from two different chat_ids in the same wake payload, and
+    # prioritize owner DM so group chatter can never starve the owner.
     busy_chats = {b.get("chat_id") for b in kept
                   if b.get("status") == "PROCESSING"}
     claimed = []
@@ -547,6 +571,7 @@ def _claim_items_unlocked(items, now, reclaim_secs, owner_id, limit, dl_path, de
             if _text_burst_debouncing(cbatches, now, debounce_secs):
                 blocked_chats.add(chat)
     poison_ready = []
+    ready_healthy = []
     for b in kept:
         chat = b.get("chat_id")
         if b.get("status") == "RETRY":
@@ -558,12 +583,23 @@ def _claim_items_unlocked(items, now, reclaim_secs, owner_id, limit, dl_path, de
         if b.get("status") != "PENDING" or chat in blocked_chats:
             continue
         if _is_timeout_poison(b):
-            # Isolate previously timed-out batches so a repeat hang can never
-            # drag healthy newer messages into timeout / DEAD_LETTER.
             poison_ready.append(b)
             continue
         if _album_incomplete(b, now):
             blocked_chats.add(chat)
+            continue
+        ready_healthy.append(b)
+    # Pick a single target chat scope (owner DM preferred over groups).
+    target_chat = None
+    if ready_healthy:
+        if any(b.get("chat_id") == owner for b in ready_healthy):
+            target_chat = owner
+        else:
+            def _chat_age_key(b):
+                return (b.get("landed_ts") or b.get("landed_at") or 0, b.get("chat_id") or 0)
+            target_chat = min(ready_healthy, key=_chat_age_key).get("chat_id")
+    for b in ready_healthy:
+        if b.get("chat_id") != target_chat:
             continue
         if len(claimed) >= limit:
             continue
@@ -573,7 +609,10 @@ def _claim_items_unlocked(items, now, reclaim_secs, owner_id, limit, dl_path, de
         b["lease_epoch"] = _safe_int(b.get("lease_epoch")) + 1
         claimed.append(b)
     if not claimed and poison_ready:
-        # Retry at most one isolated poison batch when no healthy batch is waiting.
+        # Retry at most one isolated poison batch when no healthy batch is waiting
+        # (preferring owner DM poison before group poison).
+        poison_ready.sort(key=lambda b: (0 if b.get("chat_id") == owner else 1,
+                                         b.get("landed_ts") or b.get("landed_at") or 0))
         p = poison_ready[0]
         p["status"] = "PROCESSING"
         p["woken_at"] = now

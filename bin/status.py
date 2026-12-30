@@ -23,6 +23,7 @@ import time
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import groups as _groups
 import reactions as _reactions
 
 
@@ -164,9 +165,14 @@ def _run_inproc_or_sub(base_dir, argv, timeout=6):
     mod = _inproc_helper(base_dir)
     if mod is not None and argv and argv[0] in ("react", "send-chat-action"):
         try:
-            oid = mod.owner_id()
             cid = argv[argv.index("--chat-id") + 1]
-            if oid is not None and str(cid) == str(oid):
+            cid_int = int(cid)
+            allowed = (
+                mod.is_allowed_chat(cid_int)
+                if hasattr(mod, "is_allowed_chat")
+                else (mod.owner_id() is not None and str(cid) == str(mod.owner_id()))
+            )
+            if allowed:
                 if argv[0] == "react":
                     mid = int(argv[argv.index("--message-id") + 1])
                     if "--clear" in argv:
@@ -248,7 +254,7 @@ def do_spawn(base_dir, chat_id, batch_ids, react=True, keeper=True,
             continue  # dedupe spawn: one ack/keeper per batch
         seen_batches.add(batch_id)
         batch = by_id.get(batch_id)
-        if not batch:
+        if not batch or batch.get("chat_id") != chat_id:
             continue
         msgs = [m for m in batch.get("messages") or []
                 if isinstance(m, dict)]
@@ -325,17 +331,20 @@ def main(argv=None):
         p.add_argument("--typing-max-secs", type=int, default=1200)
     args = ap.parse_args(argv)
     oid = owner_id(args.base_dir)
-    if oid is None or args.chat_id != oid:
+    is_owner_dm = (oid is not None and args.chat_id == oid)
+    is_group = (not is_owner_dm and oid is not None and _groups.is_installed_group(args.base_dir, args.chat_id))
+    if not is_owner_dm and not is_group:
         print(json.dumps({"ok": False, "error": "DM-only fail-closed"}))
         return 2
+    target_cid = args.chat_id
     if args.cmd == "spawn":
         ids = [b for b in (args.batch_ids or "").split(",") if b]
-        n = do_spawn(args.base_dir, oid, ids, react=not args.no_react,
+        n = do_spawn(args.base_dir, target_cid, ids, react=not args.no_react,
                      keeper=not args.no_keeper,
                      typing_max_secs=args.typing_max_secs)
         print(json.dumps({"ok": True, "acked": n}))
         return 0
-    ack_at = do_ack(args.base_dir, oid, args.message_id, args.callback_id,
+    ack_at = do_ack(args.base_dir, target_cid, args.message_id, args.callback_id,
                     react=not args.no_react,
                     msg={"text": args.text, "media_kind": args.media_kind,
                          "mechanical_command": args.mechanical_command,

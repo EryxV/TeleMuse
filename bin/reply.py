@@ -163,7 +163,7 @@ def clear_stop_marker(base_dir, expected=None):
 
 
 def _record_turn(base_dir, chat_id, message_id, role, text, reply_mid=None,
-                 origin=None, run=None):
+                 origin=None, from_id=None, from_first_name=None, run=None):
     run = run or run_cmd
     argv = [sys.executable, "-S", os.path.join(base_dir, "bin", "record-state.py"),
             "--record", "--chat-id", str(chat_id),
@@ -174,7 +174,17 @@ def _record_turn(base_dir, chat_id, message_id, role, text, reply_mid=None,
     if reply_mid:
         argv += ["--reply-message-id", str(reply_mid)]
     if role == "user":
-        argv += ["--from-id", str(chat_id)]
+        rec_fid = from_id if (isinstance(from_id, int) and not isinstance(from_id, bool) and from_id > 0) else (
+            chat_id if chat_id > 0 else None
+        )
+        if rec_fid is not None:
+            argv += ["--from-id", str(rec_fid)]
+        if from_first_name:
+            sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+            import groups as _groups
+            clean_name = _groups.sanitize_label(from_first_name, max_len=120)
+            if clean_name:
+                argv += [f"--from-first-name={clean_name}"]
         if isinstance(origin, dict) and origin:
             argv += [f"--origin-json={json.dumps(origin, ensure_ascii=False)[:2000]}"]
     return run(argv, timeout=30)
@@ -233,14 +243,29 @@ def _metrics(base_dir, chat_id, message_id, tg_date, landed_at, woken_at,
 
 def do_reply(args, base_dir=BASE_DIR, runner=None):
     """Core one-step reply. `runner(argv, timeout)` is injectable for tests."""
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import groups as _groups
     run = runner or run_cmd
     started = time.time()
     out = {"ok": False}
     oid = owner_id(base_dir)
-    if oid is None or int(args.chat_id) != oid:
+    req_cid = int(args.chat_id)
+    is_owner_dm = (oid is not None and req_cid == oid)
+    is_group = (not is_owner_dm and oid is not None and _groups.is_installed_group(base_dir, req_cid))
+    if not is_owner_dm and not is_group:
         out["error"] = "DM-only: chat_id must equal configured owner_id (fail-closed)"
         return 2, out
-    chat_id = oid
+    chat_id = req_cid
+    if is_group:
+        if (
+            args.callback_id
+            or getattr(args, "buttons_json", None)
+            or getattr(args, "export_buttons", False)
+            or getattr(args, "animation_file", None)
+            or getattr(args, "reaction", None)
+        ):
+            out["error"] = "group mode is chat-only (no callbacks, buttons, exports, media, or reactions)"
+            return 2, out
     batch_ids = [b for b in (args.batch_ids or "").split(",") if b]
     if any(not _BATCH_RE.match(b) for b in batch_ids):
         out["error"] = "invalid batch_id"
@@ -316,7 +341,7 @@ def do_reply(args, base_dir=BASE_DIR, runner=None):
     # tg_date, else landed/woken. For callbacks, landing sequence
     # decides: a press that landed at/before the /stop landed is
     # suppressed; a later press resumes.
-    marker = stop_marker(base_dir)
+    marker = None if is_group else stop_marker(base_dir)
     if marker:
         def _num(v):
             return float(v) if isinstance(v, (int, float)) \
@@ -503,7 +528,10 @@ def do_reply(args, base_dir=BASE_DIR, runner=None):
         for it in items:
             if it.get("user_text"):
                 _record_turn(base_dir, chat_id, it["message_id"], "user",
-                             str(it["user_text"]), origin=it.get("origin"), run=run)
+                             str(it["user_text"]), origin=it.get("origin"),
+                             from_id=it.get("from_id"),
+                             from_first_name=it.get("from_first_name"),
+                             run=run)
         _record_turn(base_dir, chat_id, args.message_id, "assistant", args.text,
                      reply_mid=message_ids[0] if message_ids else None, run=run)
         if cb_key:
@@ -611,10 +639,15 @@ def do_multi_reply(args, base_dir=BASE_DIR, runner=None):
     message_id, each with its own idempotency key (reply:<chat>:<mid>), so a
     retry never duplicates already-sent replies.
     """
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import groups as _groups
     run = runner or run_cmd
     started = time.time()
     oid = owner_id(base_dir)
-    if oid is None or int(args.chat_id) != oid:
+    target_chat_id = int(args.chat_id)
+    is_owner_dm = (oid is not None and target_chat_id == oid)
+    is_group = (not is_owner_dm and oid is not None and _groups.is_installed_group(base_dir, target_chat_id))
+    if not is_owner_dm and not is_group:
         return 2, {"ok": False, "error": "DM-only: chat_id must equal configured owner_id (fail-closed)"}
     batch_ids = [b for b in (args.batch_ids or "").split(",") if b]
     if any(not _BATCH_RE.match(b) for b in batch_ids):
@@ -635,6 +668,15 @@ def do_multi_reply(args, base_dir=BASE_DIR, runner=None):
         cb_id = entry.get("callback_id")
         if cb_id is not None and not _CALLBACK_RE.match(str(cb_id)):
             return 2, {"ok": False, "error": f"invalid callback_id for message_id {entry['message_id']}"}
+        if is_group and (
+            entry.get("callback_id") is not None
+            or entry.get("buttons")
+            or entry.get("buttons_json")
+            or entry.get("export_buttons")
+            or entry.get("animation_file")
+            or entry.get("reaction")
+        ):
+            return 2, {"ok": False, "error": f"group mode is chat-only for message_id {entry['message_id']}"}
         target_key = (entry["message_id"], str(cb_id or ""))
         if target_key in seen_targets:
             return 2, {"ok": False, "error": f"duplicate target for message_id {entry['message_id']}"}
@@ -647,7 +689,7 @@ def do_multi_reply(args, base_dir=BASE_DIR, runner=None):
     all_stopped = True
     for entry in entries:
         item_args = argparse.Namespace(
-            chat_id=oid,
+            chat_id=target_chat_id,
             message_id=entry["message_id"],
             batch_ids="",  # Never ACK prematurely inside the loop.
             text=str(entry.get("text") or ""),
@@ -664,6 +706,8 @@ def do_multi_reply(args, base_dir=BASE_DIR, runner=None):
                     "woken_at": entry.get("woken_at"),
                     "media_kind": entry.get("media_kind"),
                     "origin": entry.get("origin"),
+                    "from_id": entry.get("from_id"),
+                    "from_first_name": entry.get("from_first_name"),
                 }], ensure_ascii=False)
             ),
             buttons_json=(

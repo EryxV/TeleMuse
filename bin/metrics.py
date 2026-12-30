@@ -45,6 +45,8 @@ def record_metric(path, entry):
         fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
         try:
             lines = []
+            if os.path.islink(path):
+                raise OSError("metrics path is a symlink")
             if os.path.isfile(path):
                 with open(path, encoding="utf-8") as fh:
                     lines = [ln for ln in fh.read().splitlines() if ln.strip()]

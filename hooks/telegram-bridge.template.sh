@@ -312,13 +312,15 @@ messages="$(printf '%s' "$raw" | jq -c --arg bot "$BOT_USERNAME" '
   message_id: $msg.message_id,
   chat_id: $msg.chat.id,
   chat_type: ($msg.chat.type // ""),
+  chat_title: ($msg.chat.title // ""),
   message_thread_id: ($msg.message_thread_id // null),
   from_id: $msg.from.id,
   from_username: ($msg.from.username // ""),
   from_first_name: ($msg.from.first_name // ""),
   from_is_bot: ($msg.from.is_bot // false),
-  mentions_bot: ($msg as $m | ((($m.text // "") + " " + ($m.caption // "")) | contains("@" + $bot))),
-  reply_to_bot: (($msg.reply_to_message.from.username // "") == $bot),
+  mentions_bot: ($msg as $m | ((($m.text // "") + " " + ($m.caption // "")) | ascii_downcase | contains("@" + ($bot | ascii_downcase)))),
+  reply_to_bot: ((($msg.reply_to_message.from.is_bot // false) == true) and ((($msg.reply_to_message.from.username // "") | ascii_downcase) == ($bot | ascii_downcase))),
+  entities: ([(($msg.entities // []) + ($msg.caption_entities // []))[] | select(.type == "mention" or .type == "bot_command") | {type, offset, length}] | .[0:20]),
   reply_to_message_id: ($msg.reply_to_message.message_id // null),
   reply_to_from_username: ($msg.reply_to_message.from.username // ""),
   reply_to_from_first_name: ($msg.reply_to_message.from.first_name // ""),
@@ -515,8 +517,20 @@ if [[ "$(printf '%s' "$mechanical_msgs" | jq -r 'length')" != "0" ]]; then
     m_cb="$(printf '%s' "$_mech_entry" | jq -r '.callback_id // ""')"
     m_action="$(printf '%s' "$_mech_entry" | jq -r '.callback_action // ""')"
     m_text="$(printf '%s' "$_mech_entry" | jq -r '.text // ""')"
-    case "$m_cmd" in ping|help|health|stop|status|memory|start|lang|approve|deny|decline_system|export_md|export_file) ;; *) continue ;; esac
-    [[ "$m_cid" == "$OWNER_ID" && "$m_mid" =~ ^[0-9]+$ ]] || continue
+    m_from="$(printf '%s' "$_mech_entry" | jq -r '.from_id // ""')"
+    m_uname="$(printf '%s' "$_mech_entry" | jq -r '.from_username // ""')"
+    m_title="$(printf '%s' "$_mech_entry" | jq -r '.chat_title // ""')"
+    m_ctype="$(printf '%s' "$_mech_entry" | jq -r '.chat_type // ""')"
+    case "$m_cmd" in ping|help|health|stop|status|memory|groups|start|lang|approve|deny|decline_system|export_md|export_file|install|uninstall|disableall|disablefor|enablefor) ;; *) continue ;; esac
+    if [[ "$m_cmd" == "install" || "$m_cmd" == "disableall" || "$m_cmd" == "disablefor" || "$m_cmd" == "enablefor" || ( "$m_cmd" == "uninstall" && "$m_cid" =~ ^-[0-9]+$ ) ]]; then
+      [[ "$m_cid" =~ ^-[0-9]+$ && "$m_from" == "$OWNER_ID" && "$m_mid" =~ ^[0-9]+$ ]] || continue
+    elif [[ "$m_cmd" == "uninstall" ]]; then
+      [[ "$m_cid" == "$OWNER_ID" && "$m_mid" =~ ^[0-9]+$ ]] || continue
+    elif [[ "$m_cmd" == "decline_system" ]]; then
+      [[ ( "$m_cid" == "$OWNER_ID" || "$m_cid" =~ ^-[0-9]+$ ) && "$m_mid" =~ ^[0-9]+$ ]] || continue
+    else
+      [[ "$m_cid" == "$OWNER_ID" && "$m_mid" =~ ^[0-9]+$ ]] || continue
+    fi
     [[ -z "$m_tg" || "$m_tg" =~ ^[0-9]+$ ]] || m_tg=""
     [[ -z "$m_cb" || "$m_cb" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || continue
     # Immediate contextual-reaction ack + typing for mechanical too.
@@ -529,6 +543,18 @@ if [[ "$(printf '%s' "$mechanical_msgs" | jq -r 'length')" != "0" ]]; then
       nohup python3 -S "$HOME/workspace/telegram-bridge/bin/mechanical.py" \
         --command "$m_cmd" --chat-id "$m_cid" --message-id "$m_mid" \
         --callback-id "$m_cb" --landed-at "$now_s" --action "$m_action" --text="$m_text" \
+        >/dev/null 2>&1 </dev/null 8>&- &
+    elif [[ "$m_cmd" == "install" || "$m_cmd" == "disableall" || "$m_cmd" == "disablefor" || "$m_cmd" == "enablefor" || ( "$m_cmd" == "uninstall" && "$m_cid" =~ ^-[0-9]+$ ) ]]; then
+      nohup python3 -S "$HOME/workspace/telegram-bridge/bin/status.py" ack \
+        --chat-id "$m_cid" --message-id "$m_mid" \
+        --mechanical-command "$m_cmd" "${STATUS_FLAGS[@]}" \
+        >/dev/null 2>&1 </dev/null 8>&- &
+      nohup python3 -S "$HOME/workspace/telegram-bridge/bin/mechanical.py" \
+        --command "$m_cmd" --chat-id "$m_cid" --message-id "$m_mid" \
+        --from-id "$m_from" --from-username="$m_uname" \
+        --chat-title="$m_title" --chat-type="$m_ctype" \
+        --bot-username "$BOT_USERNAME" \
+        --tg-date "${m_tg:-$now_s}" --landed-at "$now_s" --text="$m_text" \
         >/dev/null 2>&1 </dev/null 8>&- &
     else
       nohup python3 -S "$HOME/workspace/telegram-bridge/bin/status.py" ack \
@@ -694,8 +720,10 @@ if [[ "${WARM_CHECKED:-0}" != "1" ]]; then
 fi
 if [[ "${WARM_ACTIVE:-0}" == "1" ]]; then
   if [[ -n "${NEW_BATCH_IDS:-}" ]]; then
+    _warm_cid="$(printf '%s' "${new_batches:-[]}" | jq -r '.[0].chat_id // empty' 2>/dev/null || true)"
+    [[ "$_warm_cid" =~ ^-?[0-9]+$ ]] || _warm_cid="$OWNER_ID"
     nohup python3 -S "$HOME/workspace/telegram-bridge/bin/status.py" spawn \
-      --chat-id "$OWNER_ID" --batch-ids "$NEW_BATCH_IDS" "${STATUS_FLAGS[@]}" \
+      --chat-id "$_warm_cid" --batch-ids "$NEW_BATCH_IDS" "${STATUS_FLAGS[@]}" \
       >/dev/null 2>&1 </dev/null 8>&- &
   fi
   log "warm_worker_active" '{}'
@@ -720,10 +748,12 @@ fi
 
 # Immediate ack (contextual reaction+typing per message) + keeper
 # (until handled, cap 1200s > max reclaim 600s). No status text.
+WAKE_CHAT_ID="$(printf '%s' "$to_wake" | jq -r '.[0].chat_id // empty' 2>/dev/null || true)"
+[[ "$WAKE_CHAT_ID" =~ ^-?[0-9]+$ ]] || WAKE_CHAT_ID="$OWNER_ID"
 _status_ids="$(jq -cn --arg a "$(printf '%s' "$to_wake" | jq -r '[.[].batch_id] | join(",")')" --arg b "${NEW_BATCH_IDS:-}" -r '[$a, $b] | map(select(length > 0)) | join(",") | split(",") | unique | join(",")')"
 if [[ -n "$_status_ids" ]]; then
   nohup python3 -S "$HOME/workspace/telegram-bridge/bin/status.py" spawn \
-    --chat-id "$OWNER_ID" --batch-ids "$_status_ids" "${STATUS_FLAGS[@]}" \
+    --chat-id "$WAKE_CHAT_ID" --batch-ids "$_status_ids" "${STATUS_FLAGS[@]}" \
     >/dev/null 2>&1 </dev/null 8>&- &
 fi
 
@@ -738,7 +768,7 @@ allowlist="$(jq -cn --argjson oid "$OWNER_ID" '[$oid]')"
 _wake_file="$(mktemp "$QUEUE_DIR/.wake.XXXXXX")"
 trap 'rm -f "${_msgs_file:-}" "${_cbs_file:-}" "${_wake_file:-}"' EXIT
 printf '%s' "$to_wake" > "$_wake_file"
-batch_context="$(python3 -S "$HOME/workspace/telegram-bridge/bin/batch_context.py" --chat-id "$OWNER_ID" --limit 8 2>/dev/null || printf '{}')"
+batch_context="$(python3 -S "$HOME/workspace/telegram-bridge/bin/batch_context.py" --chat-id "$WAKE_CHAT_ID" --limit 8 2>/dev/null || printf '{}')"
 [[ -n "$batch_context" ]] || batch_context='{}'
 payload="$(jq -cn --slurpfile batches "$_wake_file" \
   --argjson allowlist "$allowlist" \
@@ -752,7 +782,7 @@ payload="$(jq -cn --slurpfile batches "$_wake_file" \
    ([$cb[].messages[]] | sort_by(.message_id // 0)) as $all_msgs |
    ($all_msgs | map(.message_id) | map(select(type == "number")) | unique | sort) as $pending_mids |
    (if ([$all_msgs[] | select((.is_album // false) | not)] | length) >= 2 then "multi" else "single" end) as $reply_hint |
-   {batches: $cb, messages: $all_msgs, pending_message_ids: $pending_mids, reply_mode_hint: $reply_hint, callbacks: [$cb[].callbacks[]], allowlist: $allowlist, batch_ids: [$cb[].batch_id], batch_context: $batch_context, media_groups: ([$all_msgs[] | select((.media_group_id // "") != "")] | sort_by(.media_group_id) | group_by(.media_group_id) | map({media_group_id: .[0].media_group_id, message_ids: map(.message_id), count: length, caption: ([.[].caption // ""] | map(select(length > 0)) | first // "")}))}')"
+   {chat_id: ($cb[0].chat_id // null), is_group: (($cb[0].chat_id // 0) < 0), batches: $cb, messages: $all_msgs, pending_message_ids: $pending_mids, reply_mode_hint: $reply_hint, callbacks: [$cb[].callbacks[]], allowlist: $allowlist, batch_ids: [$cb[].batch_id], batch_context: $batch_context, media_groups: ([$all_msgs[] | select((.media_group_id // "") != "")] | sort_by(.media_group_id) | group_by(.media_group_id) | map({media_group_id: .[0].media_group_id, message_ids: map(.message_id), count: length, caption: ([.[].caption // ""] | map(select(length > 0)) | first // "")}))}')"
 rm -f "$_wake_file"
 log "messages_received" "$(jq -cn --argjson msgs "$wake_messages" --argjson cbs "$wake_callbacks" \
   '{count: ($msgs | length), callbacks: ($cbs | length), media_kinds: [$msgs[].media_kind // "text"]}')"

@@ -38,6 +38,7 @@ MSG = {
             "• /status — وضعیت صف، گفتگو و پردازشگر گرم\n"
             "• /health — گزارش کامل سلامت، واچ‌داگ و تأخیر\n"
             "• /memory — قانون‌های یادگرفته‌شده از تلگرام\n"
+            "• /groups — گروه‌های نصب‌شده (فقط گفتگو)\n"
             "• /stop — توقف پاسخ در حال آماده‌سازی\n"
             "• /help — همین راهنما\n\n"
             "هر پیام معمولی را خودم جواب می‌دهم.\n"
@@ -126,6 +127,48 @@ MSG = {
             "تأیید یا رد کنید."
         ),
         "approval_platform_toast": "نیازمند تأیید داخل اپ میوز 🔒",
+        "group_installed": (
+            "✅ TeleMuse در این گروه فعال شد (حالت فقط گفتگو).\n"
+            "• هر کسی روی پیام‌های من ریپلای کند یا `@{bot}` را منشن کند جواب می‌دهم.\n"
+            "• دستورهای سیستمی، حافظه، فایل‌ها و دکمه‌های مالک در گروه غیرفعال‌اند.\n"
+            "• نکته: اگر ربات ادمین نیست و می‌خواهید منشن بدون ریپلای هم دریافت شود، "
+            "در `@BotFather` گزینهٔ `/setprivacy` را روی Disable بگذارید و ربات را دوباره اضافه کنید.\n"
+            "• کنترل مالک: `/disablefor <id|@user>` · `/enablefor <id|@user>` · `/disableall` · `/uninstall`"
+        ),
+        "group_reenabled": (
+            "✅ TeleMuse دوباره در این گروه فعال شد.\n"
+            "تنظیمات قبلی مسدودسازی کاربران حفظ شده است."
+        ),
+        "group_already_installed": "ℹ️ TeleMuse از قبل در این گروه فعال است.\nبرای توقف موقت: `/disableall` · حذف کامل: `/uninstall`",
+        "group_disabled_all": (
+            "⏸ TeleMuse موقتاً در این گروه غیرفعال شد.\n"
+            "تاریخچه و لیست `/disablefor` حفظ شده‌اند؛ برای فعال‌سازی دوباره `/install` بزنید."
+        ),
+        "group_already_disabled": "ℹ️ TeleMuse از قبل در این گروه موقتاً غیرفعال است.\nبرای فعال‌سازی دوباره: `/install`",
+        "group_user_disabled": "🔇 پاسخ‌دهی به `{target}` در این گروه غیرفعال شد.",
+        "group_user_already_disabled": "ℹ️ `{target}` از قبل در این گروه غیرفعال است.",
+        "group_user_enabled": "🔊 پاسخ‌دهی به `{target}` در این گروه دوباره فعال شد.",
+        "group_user_not_disabled": "ℹ️ `{target}` در لیست غیرفعال‌های این گروه نبود.",
+        "group_target_invalid": "⚠️ شناسه یا یوزرنیم نامعتبر است.\nمثال: `/{cmd} 123456789` یا `/{cmd} @username`",
+        "group_cannot_disable_owner": "⚠️ امکان غیرفعال کردن مالک ربات وجود ندارد.",
+        "group_blocklist_full": "⚠️ سقف لیست غیرفعال‌های این گروه ({n} مورد) پر شده است.",
+        "group_status_active": "فعال",
+        "group_status_paused": "موقتاً غیرفعال",
+        "group_uninstalled": "🛑 TeleMuse در این گروه غیرفعال شد و دیگر پاسخ نمی‌دهد.",
+        "group_not_installed": "ℹ️ TeleMuse در این گروه فعال نیست.",
+        "group_decline_system": (
+            "🔒 در گروه فقط برای گفتگو فعالم؛ اجرای دستور سیستمی، مدیریت فایل، "
+            "یا تغییر تنظیمات از اینجا انجام نمی‌شود."
+        ),
+        "groups_empty": (
+            "👥 هنوز هیچ گروهی نصب نشده.\n"
+            "برای فعال‌سازی حالت فقط گفتگو در یک گروه، ربات را اضافه کن و داخل گروه `/install` بزن."
+        ),
+        "groups_header": "👥 **گروه‌های نصب‌شده** ({n} گروه — حالت فقط گفتگو):",
+        "groups_item": "• **{title}** (`{cid}` · `{ctype}` · {status}{blocked})",
+        "groups_footer": "\nبرای غیرفعال‌سازی از همینجا: `/uninstall -100...`",
+        "group_remote_uninstalled": "🛑 گروه `{cid}` غیرفعال و تاریخچهٔ موقت آن پاک شد.",
+        "group_remote_invalid": "⚠️ شناسه گروه نامعتبر است. نمونه: `/uninstall -1001234567890`",
     },
     "en": {
         "help": (
@@ -136,6 +179,7 @@ MSG = {
             "• /status — Queue, conversation & warm worker status\n"
             "• /health — Full health, watchdog & latency report\n"
             "• /memory — Rules learned from Telegram\n"
+            "• /groups — Installed chat-only groups\n"
             "• /stop — Cancel the reply in progress\n"
             "• /help — Show this help\n\n"
             "Send any regular message to chat with Muse.\n"
@@ -224,6 +268,48 @@ MSG = {
             "the **Muse app (main chat)**."
         ),
         "approval_platform_toast": "Approve inside Muse app 🔒",
+        "group_installed": (
+            "✅ TeleMuse is now active in this group (chat-only mode).\n"
+            "• Anyone can reply to my messages or mention `@{bot}` to chat with me.\n"
+            "• System commands, owner memory, files, and owner buttons stay disabled in groups.\n"
+            "• Note: if the bot is not an admin and you want plain `@mention` triggers to work, "
+            "disable Privacy Mode in `@BotFather` (`/setprivacy` → Disable) and re-add the bot.\n"
+            "• Owner controls: `/disablefor <id|@user>` · `/enablefor <id|@user>` · `/disableall` · `/uninstall`"
+        ),
+        "group_reenabled": (
+            "✅ TeleMuse is active again in this group.\n"
+            "Previous per-user mute settings were preserved."
+        ),
+        "group_already_installed": "ℹ️ TeleMuse is already active in this group.\nPause: `/disableall` · Remove: `/uninstall`",
+        "group_disabled_all": (
+            "⏸ TeleMuse is temporarily paused in this group.\n"
+            "History and `/disablefor` list were kept — run `/install` anytime to re-enable."
+        ),
+        "group_already_disabled": "ℹ️ TeleMuse is already paused in this group.\nSend `/install` to re-enable.",
+        "group_user_disabled": "🔇 Replies to `{target}` are now disabled in this group.",
+        "group_user_already_disabled": "ℹ️ `{target}` is already disabled in this group.",
+        "group_user_enabled": "🔊 Replies to `{target}` are now enabled again in this group.",
+        "group_user_not_disabled": "ℹ️ `{target}` was not in this group's disabled list.",
+        "group_target_invalid": "⚠️ Invalid user ID or username.\nExample: `/{cmd} 123456789` or `/{cmd} @username`",
+        "group_cannot_disable_owner": "⚠️ The bot owner cannot be disabled.",
+        "group_blocklist_full": "⚠️ This group's disabled list is full ({n} entries).",
+        "group_status_active": "active",
+        "group_status_paused": "paused",
+        "group_uninstalled": "🛑 TeleMuse has been disabled in this group.",
+        "group_not_installed": "ℹ️ TeleMuse is not active in this group.",
+        "group_decline_system": (
+            "🔒 I am in chat-only mode in groups; system commands, file access, "
+            "and config changes are disabled here."
+        ),
+        "groups_empty": (
+            "👥 No groups are installed yet.\n"
+            "Add the bot to a group and send `/install` inside that group to enable chat-only mode."
+        ),
+        "groups_header": "👥 **Installed Groups** ({n} — chat-only mode):",
+        "groups_item": "• **{title}** (`{cid}` · `{ctype}` · {status}{blocked})",
+        "groups_footer": "\nTo disable remotely: `/uninstall -100...`",
+        "group_remote_uninstalled": "🛑 Group `{cid}` has been disabled and its local context purged.",
+        "group_remote_invalid": "⚠️ Invalid group ID. Example: `/uninstall -1001234567890`",
     },
 }
 
@@ -242,6 +328,7 @@ COMMANDS_MENU = {
         {"command": "status", "description": "وضعیت صف و گفتگو"},
         {"command": "health", "description": "سلامت پل و واچ‌داگ"},
         {"command": "memory", "description": "قانون‌های یادگرفته‌شده"},
+        {"command": "groups", "description": "گروه‌های نصب‌شده"},
         {"command": "stop", "description": "توقف پاسخ جاری"},
         {"command": "help", "description": "راهنمای دستورها"},
     ],
@@ -252,6 +339,7 @@ COMMANDS_MENU = {
         {"command": "status", "description": "Queue & conversation status"},
         {"command": "health", "description": "Bridge health & watchdog"},
         {"command": "memory", "description": "Learned Telegram rules"},
+        {"command": "groups", "description": "Installed chat-only groups"},
         {"command": "stop", "description": "Cancel current reply"},
         {"command": "help", "description": "Show command help"},
     ],

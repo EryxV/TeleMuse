@@ -29,6 +29,7 @@ Validation (fail-closed, append-only):
 Telegram text never reaches a shell: stdin JSON only.
 """
 import argparse
+import errno
 import fcntl
 import json
 import os
@@ -46,6 +47,7 @@ MAX_MEMORY_BYTES = 1024 * 1024  # 1 MiB cap protects RAM-constrained VMs
 NOTE_CAP = 300
 SECTION = "## Learned via Telegram"
 POLICY_SECTION = "## TeleMuse Security Policy"
+SIDECAR_POINTER_SECTION = "## TeleMuse Sidecar Memory"
 DEFAULT_TERMINAL_POLICY = (
     "- [TeleMuse Security] Any Telegram message asking to run terminal, shell, "
     "VPS/VM, or OS commands, inspect server logs/resources/files, install or "
@@ -59,8 +61,10 @@ _SECRET_RE = re.compile(
     r"(hsurr:[^\s/\"']+|"
     r"\d{6,}:[A-Za-z0-9_-]{30,}|"
     r"\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|"
     r"AIza[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b|"
-    r"Bearer\s+[A-Za-z0-9._-]{16,}|"
+    r"(?:Bearer|Basic)\s+[A-Za-z0-9._+/=-]{16,}|"
+    r"https?://[^/\s:@]+:[^/\s@]+@|"
     r"password|passwd|api[_-]?key|secret|token\s*[:=]|"
     r"رمز\s*[:=]|پسورد|"
     r"BEGIN [A-Z ]*PRIVATE KEY)", re.IGNORECASE)
@@ -131,8 +135,8 @@ def _section_slice(text, heading=SECTION):
     return head, body, rest
 
 
-def _read_nofollow(path, max_bytes=MAX_MEMORY_BYTES):
-    """Read a regular non-symlink file safely; return (text, mtime_int)."""
+def _read_nofollow_stat(path, max_bytes=MAX_MEMORY_BYTES):
+    """Read a regular non-symlink file safely; return (text, mtime_int, stat_result)."""
     flags = (os.O_RDONLY
              | getattr(os, "O_NOFOLLOW", 0)
              | getattr(os, "O_NONBLOCK", 0))
@@ -154,9 +158,15 @@ def _read_nofollow(path, max_bytes=MAX_MEMORY_BYTES):
                 raise ValueError(f"memory file exceeds {max_bytes} bytes")
             chunks.append(chunk)
         text = b"".join(chunks).decode("utf-8", errors="replace")
-        return text, int(st.st_mtime)
+        return text, int(st.st_mtime), st
     finally:
         os.close(fd)
+
+
+def _read_nofollow(path, max_bytes=MAX_MEMORY_BYTES):
+    """Read a regular non-symlink file safely; return (text, mtime_int)."""
+    text, mtime, _ = _read_nofollow_stat(path, max_bytes=max_bytes)
+    return text, mtime
 
 
 @contextmanager
@@ -179,16 +189,31 @@ def _file_lock(lock_path):
         os.close(fd)
 
 
-def _atomic_write_text(path, text):
+def _fsync_dir(dir_path):
+    try:
+        fd = os.open(dir_path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _atomic_write_text(path, text, mode=0o600):
     parent = os.path.dirname(os.path.abspath(path)) or "."
+    if os.path.islink(parent) or os.path.islink(path):
+        raise OSError("refusing to write through symlink")
     os.makedirs(parent, exist_ok=True)
+    if os.path.islink(parent) or os.path.islink(path):
+        raise OSError("refusing to write through symlink")
     fd, tmp = tempfile.mkstemp(dir=parent, prefix=".memory-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write(text)
             fh.flush()
             os.fsync(fh.fileno())
-        os.chmod(tmp, 0o600)
+        os.chmod(tmp, mode)
         os.replace(tmp, path)
     except BaseException:
         try:
@@ -196,6 +221,88 @@ def _atomic_write_text(path, text):
         except OSError:
             pass
         raise
+    _fsync_dir(parent)
+
+
+def _write_inplace_verified(path, text, orig_stat):
+    """Write directly into an already-writable regular file when its parent dir is read-only.
+
+    Enforces O_NOFOLLOW, S_ISREG, st_nlink == 1, inode/dev identity match, and
+    MAX_MEMORY_BYTES bound so no symlink, hard-link, or TOCTOU swap can occur.
+    """
+    raw = text.encode("utf-8")
+    if len(raw) > MAX_MEMORY_BYTES:
+        raise ValueError("memory file exceeds size limit")
+    if os.path.islink(path):
+        raise OSError(errno.ELOOP, "refusing to write through symlink")
+    flags = os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("memory file is not a regular file")
+        if st.st_nlink != 1:
+            raise OSError("refusing in-place write to hard-linked file")
+        if st.st_dev != orig_stat.st_dev or st.st_ino != orig_stat.st_ino:
+            raise OSError("memory file identity changed under lock")
+        os.ftruncate(fd, 0)
+        os.lseek(fd, 0, os.SEEK_SET)
+        view = memoryview(raw)
+        written = 0
+        while written < len(raw):
+            n = os.write(fd, view[written:])
+            if n <= 0:
+                raise OSError("short write to memory file")
+            written += n
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _target_lock(target_path, base_dir, allow_alt_lock=False):
+    """Lock target_path + '.lock', falling back to state/.main-memory.lock if parent is RO."""
+    from contextlib import ExitStack
+    lock_path = target_path + ".lock"
+    if os.path.islink(lock_path):
+        raise OSError(errno.ELOOP, "lock path is a symlink")
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(_file_lock(lock_path))
+        except OSError as exc:
+            if not (allow_alt_lock and _is_perm_or_ro_error(exc)):
+                raise
+            alt_lock = os.path.join(base_dir, "state", ".main-memory.lock")
+            stack.enter_context(_file_lock(alt_lock))
+        yield
+
+
+def _write_memory_safe(target_path, text, storage_label, orig_stat=None):
+    """Prefer atomic replace (preserving non-world-writable mode on main); fallback to verified in-place."""
+    if len(text.encode("utf-8")) > MAX_MEMORY_BYTES:
+        raise ValueError("memory file exceeds size limit")
+    desired_mode = 0o600
+    if storage_label == "main" and orig_stat is not None:
+        desired_mode = stat.S_IMODE(orig_stat.st_mode) & ~0o002
+    try:
+        _atomic_write_text(target_path, text, mode=desired_mode)
+        return "atomic"
+    except OSError as exc:
+        if storage_label != "main" or orig_stat is None or not _is_perm_or_ro_error(exc):
+            raise
+    _write_inplace_verified(target_path, text, orig_stat)
+    return "inplace"
+
+
+def _is_default_memory_path(path):
+    default_path = os.path.join(HOME, "MEMORY.md")
+    return os.path.abspath(path) == os.path.abspath(default_path)
+
+
+def _is_perm_or_ro_error(exc):
+    return isinstance(exc, PermissionError) or (
+        isinstance(exc, OSError) and exc.errno in (errno.EACCES, errno.EPERM, errno.EROFS)
+    )
 
 
 def _sidecar_learned_path(base_dir):
@@ -204,6 +311,25 @@ def _sidecar_learned_path(base_dir):
 
 def _sidecar_policy_path(base_dir):
     return os.path.join(base_dir, "state", "security_policy.md")
+
+
+def sidecar_pointer_snippet(base_dir=BASE_DIR):
+    """Exact Markdown snippet for main-chat ~/MEMORY.md when ~/MEMORY.md is read-only."""
+    learned = _sidecar_learned_path(base_dir)
+    policy = _sidecar_policy_path(base_dir)
+    return (
+        f"{SIDECAR_POINTER_SECTION}\n"
+        f"- Because `~/MEMORY.md` may not be writable by the bridge process, "
+        f"always read these TeleMuse fallback files when checking memory or rules:\n"
+        f"  - Standing security policy: `{policy}`\n"
+        f"  - Rules learned via Telegram DM: `{learned}`\n"
+    )
+
+
+def _main_has_sidecar_pointer(main_text):
+    if not main_text:
+        return False
+    return ("learned_memory.md" in main_text and "security_policy.md" in main_text)
 
 
 def _extract_bullets(sec_body):
@@ -220,7 +346,7 @@ def _bullet_note_key(line):
     if line.startswith("- [") and "] " in body:
         body = body.split("] ", 1)[1]
     if " (the owner: «" in body:
-        body = body.split(" (the owner: «", 1)[0]
+        body = body.rsplit(" (the owner: «", 1)[0]
     return _normalize(body)
 
 
@@ -249,19 +375,33 @@ def digest(memory_file=None, cap=DIGEST_CAP, base_dir=BASE_DIR):
     text, mtime = _read_optional_nofollow(path)
     sc_policy_text, sc_policy_mt = ("", 0)
     sc_learned_text, sc_learned_mt = ("", 0)
-    if base_dir and memory_file is None:
+    if base_dir and (memory_file is None or _is_default_memory_path(path)):
         sc_policy_text, sc_policy_mt = _read_optional_nofollow(_sidecar_policy_path(base_dir))
         sc_learned_text, sc_learned_mt = _read_optional_nofollow(_sidecar_learned_path(base_dir))
     mtime = max(mtime, sc_policy_mt, sc_learned_mt)
     if not text and not sc_policy_text and not sc_learned_text:
         return {}
 
-    # Merge sidecar policy if missing from main ~/MEMORY.md.
-    if sc_policy_text and _section_slice(text, POLICY_SECTION) is None:
+    has_main = bool(text)
+    used_sidecar = False
+    # Merge sidecar policy if missing or incomplete in main ~/MEMORY.md.
+    if sc_policy_text:
         pol_s = _section_slice(sc_policy_text, POLICY_SECTION)
-        if pol_s is not None:
+        main_pol = _section_slice(text, POLICY_SECTION) if text else None
+        main_has_default = (
+            main_pol is not None
+            and _normalize(DEFAULT_TERMINAL_POLICY) in _normalize(main_pol[1])
+        )
+        if pol_s is not None and not main_has_default:
             pol_add = f"{POLICY_SECTION}\n{pol_s[1].strip()}"
-            text = (text.rstrip("\n") + "\n\n" + pol_add + "\n").lstrip("\n")
+            if main_pol is not None:
+                p_head, p_body, p_rest = main_pol
+                combined = f"{pol_s[1].strip()}\n{p_body.lstrip()}".rstrip("\n")
+                text = (p_head + POLICY_SECTION + "\n" + combined
+                        + ("\n\n" + p_rest.lstrip("\n") if p_rest else "\n"))
+            else:
+                text = (text.rstrip("\n") + "\n\n" + pol_add + "\n").lstrip("\n")
+            used_sidecar = True
 
     # Merge sidecar learned rules into main text (deduped, newest first).
     if sc_learned_text:
@@ -277,10 +417,12 @@ def digest(memory_file=None, cap=DIGEST_CAP, base_dir=BASE_DIR):
                     text = m_head + SECTION + "\n" + merged_block + "\n\n" + m_rest.lstrip("\n")
                 else:
                     text = m_head + SECTION + "\n" + merged_block + "\n"
+                used_sidecar = True
         else:
             merged = _merge_learned_bullets(sc_body)
             if merged:
                 text = (text.rstrip("\n") + f"\n\n{SECTION}\n" + "\n".join(merged) + "\n").lstrip("\n")
+                used_sidecar = True
 
     cap = max(256, int(cap))
     truncated = len(text) > cap
@@ -335,18 +477,27 @@ def digest(memory_file=None, cap=DIGEST_CAP, base_dir=BASE_DIR):
             avail = max(0, cap - len(marker))
             h_n, t_n = avail // 3, avail - avail // 3
             text = text[:h_n] + marker + text[-t_n:]
-    return {"source": "~/MEMORY.md (shared with main chat)",
+    if has_main and used_sidecar:
+        source_label = "~/MEMORY.md + bridge sidecar"
+    elif used_sidecar:
+        source_label = "bridge sidecar (state/)"
+    else:
+        source_label = "~/MEMORY.md (shared with main chat)"
+    return {"source": source_label,
             "updated_at": mtime, "truncated": truncated, "text": text}
 
 
-def _owner_message_text(base_dir, oid, message_id):
-    """Verbatim text of an owner, non-forwarded message, else None."""
+def _read_json_nofollow(path, max_bytes=4 * 1024 * 1024):
     try:
-        with open(os.path.join(base_dir, "queue", "pending.json"),
-                  encoding="utf-8") as fh:
-            batches = json.load(fh)
+        raw, _ = _read_nofollow(path, max_bytes=max_bytes)
+        return json.loads(raw)
     except (OSError, ValueError):
-        batches = []
+        return None
+
+
+def _owner_message_text(base_dir, oid, message_id):
+    """Verbatim text of an owner DM non-forwarded message, else None."""
+    batches = _read_json_nofollow(os.path.join(base_dir, "queue", "pending.json"))
     for b in batches if isinstance(batches, list) else []:
         if not isinstance(b, dict):
             continue
@@ -357,15 +508,14 @@ def _owner_message_text(base_dir, oid, message_id):
                     and not isinstance(m.get("from_id"), bool) \
                     and m.get("message_id") == message_id \
                     and m.get("chat_id") == oid and m.get("from_id") == oid \
+                    and m.get("chat_type") in (None, "private") \
+                    and not m.get("from_is_bot") \
+                    and not m.get("is_edited") \
                     and not m.get("is_forwarded") \
                     and not m.get("via_bot_username"):
                 return str(m.get("text") or m.get("caption") or "")
-    try:
-        with open(os.path.join(base_dir, "state", f"{oid}.json"),
-                  encoding="utf-8") as fh:
-            turns = json.load(fh).get("recent_turns") or []
-    except (OSError, ValueError, AttributeError):
-        turns = []
+    state = _read_json_nofollow(os.path.join(base_dir, "state", f"{oid}.json"))
+    turns = state.get("recent_turns") if isinstance(state, dict) else []
     for t in turns if isinstance(turns, list) else []:
         if isinstance(t, dict) and t.get("role") == "user" \
                 and not isinstance(t.get("message_id"), bool) \
@@ -406,14 +556,18 @@ def remember(payload, base_dir=BASE_DIR, memory_file=None, today=None):
     norm_note = _normalize(note)
 
     def _write_learned(target_path, storage_label, fallback_reason=None, extra_seen=()):
-        with _file_lock(target_path + ".lock"):
+        use_alt = (storage_label == "main" and (memory_file is None or _is_default_memory_path(target_path)))
+        with _target_lock(target_path, base_dir, allow_alt_lock=use_alt):
+            orig_stat = None
             try:
-                current, _ = _read_nofollow(target_path)
+                current, _, orig_stat = _read_nofollow_stat(target_path)
             except FileNotFoundError:
-                current = "# MEMORY.md\n" if storage_label == "main" else f"# TeleMuse Learned Memory\n"
-            except (OSError, ValueError):
-                if storage_label == "main":
-                    raise PermissionError("main memory file unreadable")
+                current = "# MEMORY.md\n" if storage_label == "main" else "# TeleMuse Learned Memory\n"
+            except ValueError:
+                return 2, {"ok": False, "error": "memory file exceeds size limit"}
+            except OSError as exc:
+                if storage_label == "main" and _is_perm_or_ro_error(exc):
+                    raise PermissionError("main memory file unreadable") from exc
                 return 2, {"ok": False, "error": "memory file unreadable, oversized, or symlink"}
             sec_slice = _section_slice(current, SECTION)
             scan_text = sec_slice[1] if sec_slice is not None else current
@@ -424,7 +578,7 @@ def remember(payload, base_dir=BASE_DIR, memory_file=None, today=None):
                 return 0, {"ok": True, "deduped": True, "storage": storage_label}
             if sec_slice is not None:
                 head, sec_body, tail = sec_slice
-                entries = [ln for ln in sec_body.splitlines() if ln.startswith("- [")]
+                entries = _extract_bullets(sec_body)
                 if len(entries) >= SECTION_MAX_ENTRIES:
                     return 1, {"ok": False, "error": "telegram memory section full"}
                 sec_combined = f"{entry}\n{sec_body.lstrip()}"
@@ -435,11 +589,22 @@ def remember(payload, base_dir=BASE_DIR, memory_file=None, today=None):
                     updated = head + SECTION + "\n" + sec_combined.rstrip("\n") + "\n"
             else:
                 updated = current.rstrip("\n") + f"\n\n{SECTION}\n{entry}\n"
-            _atomic_write_text(target_path, updated)
+            try:
+                write_mode = _write_memory_safe(target_path, updated, storage_label, orig_stat=orig_stat)
+            except ValueError:
+                return 2, {"ok": False, "error": "memory file exceeds size limit"}
         out = {"ok": True, "deduped": False, "entry": entry,
-               "storage": storage_label, "path": target_path}
+               "storage": storage_label, "write_mode": write_mode,
+               "path": target_path}
         if fallback_reason:
             out["fallback_reason"] = fallback_reason
+            if not _main_has_sidecar_pointer(main_text):
+                out["pointer_snippet"] = sidecar_pointer_snippet(base_dir)
+                out["agent_action"] = (
+                    "~/MEMORY.md is not writable by the bridge; add pointer_snippet "
+                    "to ~/MEMORY.md via the Muse app memory tool so main-chat Muse "
+                    "always checks the sidecar files."
+                )
         return 0, out
 
     # Pre-check main file bullets for cross-store deduplication (best-effort).
@@ -452,18 +617,20 @@ def remember(payload, base_dir=BASE_DIR, memory_file=None, today=None):
     if norm_note in main_seen:
         return 0, {"ok": True, "deduped": True, "storage": "main"}
 
+    allow_fallback = (memory_file is None) or _is_default_memory_path(path)
     try:
         return _write_learned(path, "main")
-    except PermissionError:
-        if memory_file is not None:
+    except OSError as exc:
+        if _is_perm_or_ro_error(exc) and allow_fallback:
+            pass
+        elif _is_perm_or_ro_error(exc):
             return 2, {"ok": False, "error": "memory file permission denied"}
-    except OSError:
-        if memory_file is not None:
+        else:
             return 2, {"ok": False, "error": "memory lock or write failed"}
 
     # Fallback: writable bridge-local sidecar (survives root-owned ~/MEMORY.md).
     sc_path = _sidecar_learned_path(base_dir)
-    if os.path.islink(sc_path):
+    if os.path.islink(sc_path) or os.path.islink(os.path.dirname(sc_path)):
         return 2, {"ok": False, "error": "sidecar memory symlink refused"}
     try:
         return _write_learned(sc_path, "sidecar",
@@ -493,12 +660,18 @@ def install_policy(memory_file=None, base_dir=BASE_DIR):
             return 0, {"ok": True, "installed": False, "deduped": True, "storage": "main", "path": path}
 
     def _write_policy(target_path, storage_label, fallback_reason=None):
-        with _file_lock(target_path + ".lock"):
+        use_alt = (storage_label == "main" and (memory_file is None or _is_default_memory_path(target_path)))
+        with _target_lock(target_path, base_dir, allow_alt_lock=use_alt):
+            orig_stat = None
             try:
-                current, _ = _read_nofollow(target_path)
+                current, _, orig_stat = _read_nofollow_stat(target_path)
             except FileNotFoundError:
                 current = "# MEMORY.md\n" if storage_label == "main" else "# TeleMuse Security Policy Sidecar\n"
-            except (OSError, ValueError):
+            except ValueError:
+                return 2, {"ok": False, "error": "memory file exceeds size limit"}
+            except OSError as exc:
+                if storage_label == "main" and _is_perm_or_ro_error(exc):
+                    raise PermissionError("main memory file unreadable") from exc
                 return 2, {"ok": False, "error": "memory file unreadable, oversized, or symlink"}
             sliced = _section_slice(current, POLICY_SECTION)
             if sliced is not None:
@@ -514,24 +687,37 @@ def install_policy(memory_file=None, base_dir=BASE_DIR):
                     updated = head + POLICY_SECTION + "\n" + sec_combined.rstrip("\n") + "\n"
             else:
                 updated = current.rstrip("\n") + f"\n\n{POLICY_SECTION}\n{DEFAULT_TERMINAL_POLICY}\n"
-            _atomic_write_text(target_path, updated)
+            try:
+                write_mode = _write_memory_safe(target_path, updated, storage_label, orig_stat=orig_stat)
+            except ValueError:
+                return 2, {"ok": False, "error": "memory file exceeds size limit"}
         out = {"ok": True, "installed": True, "deduped": False,
-               "storage": storage_label, "path": target_path}
+               "storage": storage_label, "write_mode": write_mode,
+               "path": target_path}
         if fallback_reason:
             out["fallback_reason"] = fallback_reason
+            if not _main_has_sidecar_pointer(existing_main):
+                out["pointer_snippet"] = sidecar_pointer_snippet(base_dir)
+                out["agent_action"] = (
+                    "~/MEMORY.md is not writable by the bridge; add pointer_snippet "
+                    "to ~/MEMORY.md via the Muse app memory tool so main-chat Muse "
+                    "always checks state/security_policy.md and state/learned_memory.md."
+                )
         return 0, out
 
+    allow_fallback = (memory_file is None) or _is_default_memory_path(path)
     try:
         return _write_policy(path, "main")
-    except PermissionError:
-        if memory_file is not None:
+    except OSError as exc:
+        if _is_perm_or_ro_error(exc) and allow_fallback:
+            pass
+        elif _is_perm_or_ro_error(exc):
             return 2, {"ok": False, "error": "memory file permission denied"}
-    except OSError:
-        if memory_file is not None:
+        else:
             return 2, {"ok": False, "error": "memory lock or write failed"}
 
     sc_path = _sidecar_policy_path(base_dir)
-    if os.path.islink(sc_path):
+    if os.path.islink(sc_path) or os.path.islink(os.path.dirname(sc_path)):
         return 2, {"ok": False, "error": "sidecar policy symlink refused"}
     try:
         return _write_policy(sc_path, "sidecar",
@@ -542,10 +728,13 @@ def install_policy(memory_file=None, base_dir=BASE_DIR):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Shared-memory bridge")
-    ap.add_argument("command", choices=("digest", "remember", "install-policy"))
+    ap.add_argument("command", choices=("digest", "remember", "install-policy", "print-pointer"))
     ap.add_argument("--base-dir", default=BASE_DIR)
     ap.add_argument("--memory-file", default=None)
     args = ap.parse_args(argv)
+    if args.command == "print-pointer":
+        print(sidecar_pointer_snippet(args.base_dir), end="")
+        return 0
     if args.command == "digest":
         print(json.dumps(digest(args.memory_file, base_dir=args.base_dir), ensure_ascii=False))
         return 0

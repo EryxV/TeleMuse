@@ -189,7 +189,7 @@ if [[ -s "$METRICS_FILE" && -f "$METRICS_BIN" ]]; then
 fi
 
 # 3c. One-step reply / mechanical / context tooling present
-for tool in i18n.py reply.py mechanical.py memory_bridge.py approval-store.py batch_context.py status.py reactions.py queue_store.py router.py typing_keeper.py metrics.py notify.py media-fetch.py doc-extract.py media-frames.py sent_archive.py warm-wait.sh; do
+for tool in groups.py i18n.py reply.py mechanical.py memory_bridge.py approval-store.py batch_context.py status.py reactions.py queue_store.py router.py typing_keeper.py metrics.py notify.py media-fetch.py doc-extract.py media-frames.py sent_archive.py warm-wait.sh; do
   if [[ -f "$BASE_DIR/bin/$tool" ]]; then ok "tool present: bin/$tool"; else err "missing bin/$tool"; fi
 done
 if [[ -f "$BASE_DIR/MEDIA_RECIPES.md" ]]; then ok "doc present: MEDIA_RECIPES.md"; else warn "missing MEDIA_RECIPES.md"; fi
@@ -199,12 +199,37 @@ for bin in ffmpeg ffprobe pdftotext; do
   if command -v "$bin" >/dev/null 2>&1; then ok "media binary found: $bin"; else warn "media binary missing: $bin"; fi
 done
 
+GROUPS_FILE="$BASE_DIR/state/groups.json"
+if [[ -s "$GROUPS_FILE" ]]; then
+  if jq empty "$GROUPS_FILE" 2>/dev/null; then
+    g_cnt="$(jq '(.groups // {}) | length' "$GROUPS_FILE" 2>/dev/null || echo 0)"
+    [[ "$g_cnt" =~ ^[0-9]+$ ]] && ok "installed chat-only groups: $g_cnt (state/groups.json)"
+    g_perm="$(stat -c '%a' "$GROUPS_FILE" 2>/dev/null || stat -f '%Lp' "$GROUPS_FILE" 2>/dev/null || echo '')"
+    if [[ -n "$g_perm" && "$g_perm" != "600" ]]; then
+      warn "state/groups.json permissions are $g_perm (recommended: 600)"
+    fi
+  else
+    err "state/groups.json is invalid JSON: $GROUPS_FILE"
+  fi
+fi
+
 if [[ -f "$HOME/MEMORY.md" ]] && grep -q '^## TeleMuse Security Policy' "$HOME/MEMORY.md"; then
   ok "Layer 2 terminal-refusal policy present in ~/MEMORY.md"
 elif [[ -f "$BASE_DIR/state/security_policy.md" ]] && grep -q '^## TeleMuse Security Policy' "$BASE_DIR/state/security_policy.md"; then
   ok "Layer 2 terminal-refusal policy present in bridge sidecar (state/security_policy.md)"
 else
   warn "Layer 2 terminal-refusal policy missing (run: python3 -S $BASE_DIR/bin/memory_bridge.py install-policy --base-dir $BASE_DIR)"
+fi
+
+# Remind agent/owner to include sidecar pointer in ~/MEMORY.md when fallback files exist.
+if [[ -f "$BASE_DIR/state/security_policy.md" || -f "$BASE_DIR/state/learned_memory.md" ]]; then
+  if [[ -r "$HOME/MEMORY.md" ]]; then
+    if grep -q 'learned_memory\.md' "$HOME/MEMORY.md" && grep -q 'security_policy\.md' "$HOME/MEMORY.md"; then
+      ok "~/MEMORY.md includes TeleMuse sidecar pointer"
+    else
+      warn "sidecar memory exists but ~/MEMORY.md lacks pointer — add output of: python3 -S $BASE_DIR/bin/memory_bridge.py print-pointer --base-dir $BASE_DIR"
+    fi
+  fi
 fi
 
 # 3e. Installed copies must hash-match bridge sources (helper + hook prompt)

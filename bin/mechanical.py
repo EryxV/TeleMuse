@@ -21,13 +21,16 @@ import time
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import groups
 import i18n
 
-COMMANDS = ("ping", "help", "health", "stop", "status", "memory",
+COMMANDS = ("ping", "help", "health", "stop", "status", "memory", "groups",
             "start", "lang", "approve", "deny", "decline_system",
-            "export_md", "export_file")
+            "export_md", "export_file", "install", "uninstall",
+            "disableall", "disablefor", "enablefor")
 APPROVAL_COMMANDS = ("approve", "deny")
 EXPORT_COMMANDS = ("export_md", "export_file")
+GROUP_OWNER_COMMANDS = ("install", "uninstall", "disableall", "disablefor", "enablefor")
 
 HELP_TEXT = i18n.MSG["fa"]["help"]
 
@@ -166,7 +169,7 @@ def learned_memory_text(base_dir, memory_file=None, lang=None):
     path = memory_file or os.path.join(os.path.expanduser("~"), "MEMORY.md")
     raw_main, _ = memory_bridge._read_optional_nofollow(path)
     raw_sidecar = ""
-    if memory_file is None:
+    if memory_file is None or memory_bridge._is_default_memory_path(path):
         raw_sidecar, _ = memory_bridge._read_optional_nofollow(
             memory_bridge._sidecar_learned_path(base_dir))
     if not raw_main and not raw_sidecar:
@@ -280,6 +283,29 @@ def _fmt_stats(label, group, lang="fa"):
     return " · ".join(parts)
 
 
+def groups_list_text(base_dir, lang=None):
+    """Owner-DM view of installed/paused chat-only groups."""
+    lk = lang or i18n.get_lang(base_dir)
+    installed = groups.load_groups(base_dir)
+    if not installed:
+        return i18n.t("groups_empty", lk)
+    lines = [i18n.t("groups_header", lk, n=len(installed))]
+    for cid_s, rec in sorted(installed.items(), key=lambda kv: kv[1].get("installed_at", 0)):
+        title = groups.sanitize_title(rec.get("title") or "") or cid_s
+        ctype = rec.get("chat_type") if rec.get("chat_type") in ("group", "supergroup") else "group"
+        is_active = rec.get("enabled", True) is not False
+        status_lbl = i18n.t("group_status_active" if is_active else "group_status_paused", lk)
+        n_blocked = (
+            len(groups._clean_blocked_ids(rec.get("blocked_users")))
+            + len(groups._clean_blocked_usernames(rec.get("blocked_usernames")))
+        )
+        blocked_sfx = f" · 🚫 {n_blocked}" if n_blocked > 0 else ""
+        lines.append(i18n.t("groups_item", lk, title=title, cid=cid_s,
+                            ctype=ctype, status=status_lbl, blocked=blocked_sfx))
+    lines.append(i18n.t("groups_footer", lk))
+    return "\n".join(lines)
+
+
 def build_text(command, base_dir, tg_date=None, now=None, runner=None,
                chat_id=None, lang=None):
     now = now or time.time()
@@ -307,6 +333,8 @@ def build_text(command, base_dir, tg_date=None, now=None, runner=None,
         return i18n.t("lang_prompt", lk)
     if command == "memory":
         return learned_memory_text(base_dir, lang=lk)
+    if command == "groups":
+        return groups_list_text(base_dir, lang=lk)
     if command == "stop":
         return i18n.t("stop", lk)
     if command == "decline_system":
@@ -585,14 +613,188 @@ def _handle_approval(args, base_dir, run, oid):
     return (0 if rc == 0 and send_rc == 0 else rc or send_rc), send_out
 
 
+def _bot_username(base_dir, override=None):
+    if override:
+        return str(override).lstrip("@").strip()
+    try:
+        with open(os.path.join(base_dir, "config.json"), encoding="utf-8") as fh:
+            cfg = json.load(fh)
+        return str(cfg.get("bot_username") or "").lstrip("@").strip()
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def _send_group_mech(args, base_dir, run, chat_id, text):
+    send_argv = [
+        sys.executable, "-S", helper_path(base_dir), "send-message",
+        "--chat-id", str(chat_id), "--markdown", f"--text={text}",
+        "--reply-to-message-id", str(args.message_id),
+        "--idempotency-key", f"mech:{chat_id}:{args.message_id}",
+    ]
+    rc, res = run(send_argv, timeout=60)
+    ok = bool(res and res.get("ok"))
+    mids = (res or {}).get("message_ids") or (
+        [(res.get("result") or {}).get("message_id")]
+        if res and (res.get("result") or {}).get("message_id") else []
+    )
+    return (0 if ok else 1), {
+        "ok": ok,
+        "command": args.command,
+        "chat_id": chat_id,
+        "message_ids": mids,
+    }
+
+
+def _handle_group_command(args, base_dir, run, oid):
+    cid = int(args.chat_id)
+    if not groups.is_group_chat_id(cid):
+        return 2, {"ok": False, "error": "group command requires negative group chat_id"}
+    lk = i18n.get_lang(base_dir)
+    if args.command == "decline_system":
+        if not groups.is_installed_group(base_dir, cid):
+            return 2, {"ok": False, "error": "group not installed (fail-closed)"}
+        return _send_group_mech(args, base_dir, run, cid, i18n.t("group_decline_system", lk))
+    fid = getattr(args, "from_id", None)
+    if oid is None or fid is None or isinstance(fid, bool) or int(fid) != oid:
+        return 2, {"ok": False, "error": "only configured owner may install/uninstall groups"}
+    if args.command == "install":
+        added, rec = groups.install_group(
+            base_dir,
+            cid,
+            title=getattr(args, "chat_title", "") or "",
+            chat_type=getattr(args, "chat_type", "group") or "group",
+            installed_by=oid,
+        )
+        if not added and rec.get("error"):
+            return 1, {"ok": False, "command": "install", "error": rec["error"]}
+        bot_name = _bot_username(base_dir, getattr(args, "bot_username", None)) or "bot"
+        if added and rec.get("_reenabled"):
+            msg = i18n.t("group_reenabled", lk)
+        elif added:
+            msg = i18n.t("group_installed", lk, bot=bot_name)
+        else:
+            msg = i18n.t("group_already_installed", lk)
+        rc, out = _send_group_mech(args, base_dir, run, cid, msg)
+        out["installed"] = True
+        out["added"] = added
+        out["reenabled"] = bool(rec.get("_reenabled"))
+        return rc, out
+    if args.command == "disableall":
+        was_active = groups.is_installed_group(base_dir, cid)
+        if was_active:
+            # Send confirmation BEFORE pausing so fail-closed helper stays strict.
+            rc, out = _send_group_mech(args, base_dir, run, cid, i18n.t("group_disabled_all", lk))
+            # Pause fail-closed even if the confirmation send experienced a transient error.
+            status, rec = groups.disable_group_temporarily(
+                base_dir, cid,
+                title=getattr(args, "chat_title", "") or "",
+                chat_type=getattr(args, "chat_type", "group") or "group",
+                installed_by=oid,
+            )
+            if status == "error":
+                return 1, {"ok": False, "command": "disableall", "error": rec.get("error", "error")}
+            out["installed"] = False
+            out["enabled"] = False
+            out["already_disabled"] = (status == "already_disabled")
+            return rc, out
+        # Already paused or not installed: keep helper fail-closed (no send, no state pollution).
+        status, rec = groups.disable_group_temporarily(
+            base_dir, cid,
+            title=getattr(args, "chat_title", "") or "",
+            chat_type=getattr(args, "chat_type", "group") or "group",
+            installed_by=oid,
+        )
+        if status == "error":
+            return 1, {"ok": False, "command": "disableall", "error": rec.get("error", "error")}
+        return 0, {
+            "ok": True,
+            "command": "disableall",
+            "chat_id": cid,
+            "installed": False,
+            "enabled": False,
+            "already_disabled": (status == "already_disabled"),
+            "not_installed": (status == "not_installed"),
+            "message_ids": [],
+        }
+    if args.command in ("disablefor", "enablefor"):
+        if not groups.is_installed_group(base_dir, cid):
+            return 2, {"ok": False, "error": "group not installed (fail-closed)"}
+        bot_name = _bot_username(base_dir, getattr(args, "bot_username", None))
+        _, raw_arg = groups.extract_group_command(getattr(args, "text", "") or "", bot_name)
+        parsed = groups.parse_user_target(raw_arg)
+        if parsed is None:
+            return _send_group_mech(
+                args, base_dir, run, cid, i18n.t("group_target_invalid", lk, cmd=args.command)
+            )
+        t_kind, t_val = parsed
+        target_display = str(t_val) if t_kind == "id" else f"@{t_val}"
+        blocked_flag = (args.command == "disablefor")
+        status, _rec = groups.set_user_blocked(
+            base_dir, cid, t_kind, t_val, blocked=blocked_flag,
+            owner_id=oid, owner_username=getattr(args, "from_username", "") or "",
+        )
+        if status == "cannot_disable_owner":
+            msg = i18n.t("group_cannot_disable_owner", lk)
+        elif status == "limit_reached":
+            msg = i18n.t("group_blocklist_full", lk, n=groups.MAX_BLOCKED_PER_GROUP)
+        elif status == "updated":
+            msg = i18n.t("group_user_disabled" if blocked_flag else "group_user_enabled", lk, target=target_display)
+        elif status == "unchanged":
+            msg = i18n.t(
+                "group_user_already_disabled" if blocked_flag else "group_user_not_disabled",
+                lk, target=target_display,
+            )
+        else:
+            return 1, {"ok": False, "command": args.command, "error": status}
+        rc, out = _send_group_mech(args, base_dir, run, cid, msg)
+        out["target"] = target_display
+        out["status"] = status
+        return rc, out
+    was_active = groups.is_installed_group(base_dir, cid)
+    rc, out = (0, {"ok": True, "command": "uninstall", "chat_id": cid, "message_ids": []})
+    if was_active:
+        # Send confirmation BEFORE uninstalling so fail-closed helper stays strict.
+        rc, out = _send_group_mech(args, base_dir, run, cid, i18n.t("group_uninstalled", lk))
+    removed = groups.uninstall_group(base_dir, cid)
+    out["installed"] = False
+    out["removed"] = removed
+    return rc, out
+
+
 def do_mechanical(args, base_dir=BASE_DIR, runner=None):
     run = runner or run_cmd
     oid = owner_id(base_dir)
-    if oid is None or int(args.chat_id) != oid:
+    if oid is None:
         return 2, {"ok": False,
                    "error": "DM-only: chat_id must equal configured owner_id (fail-closed)"}
     if args.command not in COMMANDS:
         return 2, {"ok": False, "error": f"unknown mechanical command {args.command}"}
+    cid = int(args.chat_id)
+    if args.command == "uninstall" and cid == oid:
+        # Remote group uninstall from owner DM: /uninstall -100...
+        import re as _re
+        lk = i18n.get_lang(base_dir)
+        m = _re.fullmatch(r"/uninstall(?:@[A-Za-z0-9_]+)?\s+(-[0-9]{1,20})",
+                          str(getattr(args, "text", "") or "").strip(), _re.IGNORECASE)
+        if not m:
+            return _send_mech(args, base_dir, run, oid, i18n.t("group_remote_invalid", lk))
+        target_gid = int(m.group(1))
+        removed = groups.uninstall_group(base_dir, target_gid)
+        msg = (
+            i18n.t("group_remote_uninstalled", lk, cid=target_gid)
+            if removed else i18n.t("group_not_installed", lk)
+        )
+        rc, out = _send_mech(args, base_dir, run, oid, msg)
+        out["target_group_id"] = target_gid
+        out["removed"] = removed
+        return rc, out
+    if args.command in GROUP_OWNER_COMMANDS:
+        return _handle_group_command(args, base_dir, run, oid)
+    if args.command == "decline_system" and groups.is_group_chat_id(cid):
+        return _handle_group_command(args, base_dir, run, oid)
+    if cid != oid:
+        return 2, {"ok": False,
+                   "error": "DM-only: chat_id must equal configured owner_id (fail-closed)"}
     if args.command in EXPORT_COMMANDS:
         return do_export(args, base_dir=base_dir, runner=runner)
     if args.command in APPROVAL_COMMANDS:
@@ -658,6 +860,16 @@ def main(argv=None):
     ap.add_argument("--callback-id", default=None)
     ap.add_argument("--action", default="",
                     help="full callback action (export_md:<id> or lang:fa|en)")
+    ap.add_argument("--from-id", type=int, default=None,
+                    help="sender user id (required for group /install and /uninstall)")
+    ap.add_argument("--from-username", default="",
+                    help="sender username (used to prevent /disablefor @owner)")
+    ap.add_argument("--chat-title", default="",
+                    help="sanitized group title (for /install)")
+    ap.add_argument("--chat-type", default="group",
+                    help="group or supergroup (for /install)")
+    ap.add_argument("--bot-username", default="",
+                    help="bot username without @ (for /install confirmation text)")
     ap.add_argument("--base-dir", default=BASE_DIR)
     args = ap.parse_args(argv)
     rc, out = do_mechanical(args, base_dir=args.base_dir)

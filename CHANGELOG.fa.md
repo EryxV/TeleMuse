@@ -1,5 +1,19 @@
 # تغییرات نسبت به v3.6.5 بالادستی
 
+## v1.3.0 (2026-12-30) — حالت گروه اختیاری (فقط گفتگو)، کنترل‌های مالک و بهبود ثبت حافظه
+- **حالت گروه opt-in و کاملاً ایزوله (`bin/groups.py`):**
+  - فعال‌سازی و مدیریت گروه توسط مالک با `/install` و `/uninstall` (مکانیکی، بدون مصرف توکن)، غیرفعال‌سازی/فعال‌سازی کاربر با `/disablefor <id|@user>` و `/enablefor <id|@user>` (همراه با محافظ `cannot_disable_owner` روی ID و یوزرنیم مالک و پشتیبانی از `allowed_group_ids` استاتیک)، توقف موقت با `/disableall` (با حفظ تاریخچه و لیست مسدودی و بازگشت با `/install`) و مدیریت از DM مالک با `/groups` و `/uninstall -100...`.
+  - پاسخ‌دهی در گروه نصب‌شده فقط روی پیام متنی با ریپلای به ربات یا منشن `@bot_username` (پشتیبانی از offsetهای UTF-16، فیلتر URL/inline-bot، نادیده گرفتن `777000` و `1087968824` و فورواردها).
+  - ایزوله‌سازی کامل از DM مالک در `queue_store.py` (تک-چت در هر wake با اولویت DM)، `batch_context.py` (حذف کامل `shared_memory` و `stop_marker_at`)، `reply.py` (ممنوعیت دکمه/export/انیمیشن/ری‌اکشن/callback با پیش‌اعتبارسنجی کامل در `do_multi_reply`) و `telegram_bot.py` (`require_owner_chat` دست‌نخورده).
+  - بافر محیطی کوتاه‌مدت `ambient_messages` (۱۰ پیام آخر، سقف ۲۰۰ نویسه، TTL دوساعته، پاک‌سازی bidi/control)، پاک‌سازی کامل داده محلی در `/uninstall`، rate-limit پیش از `decline_system` (معافیت مالک از سقف کاربر با حفظ سقف گروه)، و مهاجرت خودکار گروه به سوپرگروه (`migrate_to_chat_id`).
+- **محدودسازی کامل منوی دستورات سیستمی به مالک:** `set-commands` در `telegram_bot.py` حالا هر ۴ scope غیرمالک (`default`، `all_private_chats`، `all_group_chats` و `all_chat_administrators`) را پاک می‌کند و دستور `/groups` فقط در DM مالک نمایش داده می‌شود.
+- **نوشتن اولویت‌دار در `~/MEMORY.md` و اشاره‌گر sidecar (`bin/memory_bridge.py`):**
+  - قفل جایگزین امن `state/.main-memory.lock` (با `ExitStack`)، حفظ مجوز غیر `world-write` در جایگزینی اتمیک روی `~/MEMORY.md`، نوشتن مستقیم تاییدشده (`O_NOFOLLOW`، `S_ISREG`، `st_nlink == 1` و تطابق inode) وقتی پوشهٔ `~` read-only است اما خود فایل قابل‌نوشتن است، و fallback به sidecar فقط هنگام منع واقعی OS.
+  - دستور `print-pointer`، فیلدهای `pointer_snippet`/`agent_action` در خروجی `sidecar`، راهنمای `INSTALL_FOR_AGENT.md` و بررسی در `doctor.sh`.
+  - سخت‌گیری `_owner_message_text` با `_read_json_nofollow`، ادغام سیاست امنیتی کامل روی بخش قدیمی، گسترش `_SECRET_RE` (`glpat-`، `xox*-`، `Basic`، اعتبارنامه URL) و `_fsync_dir`.
+- **بهبودهای کل پروژه:** بررسی صحت/مجوز `state/groups.json` در `doctor.sh`، محافظ symlink در `metrics.py` و `record-state.py`، هماهنگی `chat_id`/`is_group` در `warm-wait.sh` و اصلاح شاخهٔ DM `uninstall` در `hooks/telegram-bridge.template.sh`.
+- **آزمایش‌ها:** `280` تست آفلاین (`OK`, `skipped=2`) شامل مجموعه کامل `tests/test_group_mode.py` و تست‌های امنیتی جدید `tests/test_memory_bridge.py`.
+
 ## v1.2.0 (2026-12-30) — رفع مشکلات گزارش واقعی، دکمه‌های تأیید کم‌ریسک و مقاوم‌سازی کامل قفل‌ها
 - **رفع باگ `~/MEMORY.md` با مالکیت `root:root`:** fallback خودکار و امن به فایل‌های جانبی قابل‌نوشتن پل (`state/learned_memory.md` و `state/security_policy.md` با `0600`) در `bin/memory_bridge.py`، ادغام یکپارچه در `digest()` و `/memory` و پذیرش sidecar در `doctor.sh`.
 - **اتصال دکمه‌های شیشه‌ای تأیید (`approve:<id>` / `deny:<id>`):** متصل به `bin/approval-store.py` (TTL سی‌دقیقه‌ای، قفل `SHA-256`، یک‌بارمصرف، دوزبانه `fa`/`en`) همراه با گارد ریسک سخت‌گیرانه (موارد پرریسک/پلتفرمی از تلگرام رد و به اپ میوز ارجاع می‌شوند) و جدول کامل در `README.md` / `README.fa.md`.

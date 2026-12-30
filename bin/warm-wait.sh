@@ -125,7 +125,7 @@ while true; do
     # Warm claim ack: contextual reaction+typing (same as hook).
     _warm_ids="$(printf '%s' "$claimed" | jq -r '[.[].batch_id] | join(",")' 2>/dev/null || true)"
     _warm_owner="$(printf '%s' "$claimed" | jq -r '.[0].chat_id // ""' 2>/dev/null || true)"
-    if [[ -n "$_warm_ids" && "$_warm_owner" =~ ^[0-9]+$ ]]; then
+    if [[ -n "$_warm_ids" && "$_warm_owner" =~ ^-?[0-9]+$ ]]; then
       nohup python3 -S "$SCRIPT_DIR/status.py" --base-dir "$(dirname "$QUEUE_DIR")" spawn --chat-id "$_warm_owner" --batch-ids "$_warm_ids" >/dev/null 2>&1 </dev/null &
     fi
     # Compact message fields identically to the hook wake payload (-78% size on plain text)
@@ -141,6 +141,8 @@ while true; do
       ($all_msgs | map(.message_id) | map(select(type == "number")) | unique | sort) as $pending_mids |
       (if ([$all_msgs[] | select((.is_album // false) | not)] | length) >= 2 then "multi" else "single" end) as $reply_hint |
       ($cb | map(. + {
+        chat_id: (.chat_id // null),
+        is_group: ((.chat_id // 0) < 0),
         pending_message_ids: $pending_mids,
         reply_mode_hint: $reply_hint
       }))'

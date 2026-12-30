@@ -145,7 +145,11 @@ def load(path, quarantine=False):
 
 def save(path, data):
     state_dir = os.path.dirname(path)
+    if os.path.islink(state_dir) or os.path.islink(path):
+        raise OSError("refusing to write state through symlink")
     os.makedirs(state_dir, exist_ok=True)
+    if os.path.islink(state_dir) or os.path.islink(path):
+        raise OSError("refusing to write state through symlink")
     try:
         os.chmod(state_dir, 0o700)
     except OSError:
@@ -228,7 +232,9 @@ def main():
         tid = _normalize_thread_id(args.thread_id)
     except ValueError as exc:
         ap.error(str(exc))
-    # DM-only gate (fail-closed): owner_id must be configured and match chat_id.
+    # Authorization gate (fail-closed): owner DM OR installed chat-only group.
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import groups as _groups
     _owner = None
     try:
         with open(config_path, encoding="utf-8") as _fh:
@@ -238,9 +244,12 @@ def main():
             _owner = _oid
     except (OSError, ValueError, AttributeError):
         pass
-    if _owner is None or cid != _owner:
+    _cfg_base = os.path.dirname(os.path.abspath(config_path))
+    _is_owner_dm = (_owner is not None and cid == _owner)
+    _is_group = (not _is_owner_dm and _groups.is_installed_group(_cfg_base, cid))
+    if not _is_owner_dm and not _is_group:
         ap.error("DM-only: owner_id not configured or chat_id mismatch (fail-closed)")
-    if tid is not None:
+    if _is_owner_dm and tid is not None:
         ap.error("DM-only: threads are disabled")
     if len(args.text or "") > 20000:
         args.text = args.text[:20000]
@@ -385,7 +394,9 @@ def main():
                 if from_id_int is not None:
                     entry["from_id"] = from_id_int
                 if args.from_first_name:
-                    entry["from_first_name"] = args.from_first_name[:120]
+                    clean_name = _groups.sanitize_label(args.from_first_name, max_len=120)
+                    if clean_name:
+                        entry["from_first_name"] = clean_name
                 if args.origin_json:
                     try:
                         origin = json.loads(args.origin_json[:4000])

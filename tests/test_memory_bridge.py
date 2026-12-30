@@ -248,16 +248,30 @@ class SecurityPolicyLayer(unittest.TestCase):
         ro_mem.write_text("# Memory\n\n## Preferences\n- keep clean\n", encoding="utf-8")
         real_open = os.open
 
-        def deny_main_lock(path, flags, mode=0o777, *a, **kw):
+        def deny_main_writes(path, flags, mode=0o777, *a, **kw):
             if str(path) == str(ro_mem) + ".lock":
+                raise PermissionError("read-only home dir")
+            if str(path) == str(ro_mem) and (flags & (os.O_WRONLY | os.O_RDWR)):
                 raise PermissionError("read-only root-owned MEMORY.md")
             return real_open(path, flags, mode, *a, **kw)
 
+        def deny_ro_home_tmp(dir=None, *a, **kw):
+            if dir is not None and os.path.abspath(str(dir)) == os.path.abspath(str(fake_home)):
+                raise PermissionError("read-only home dir")
+            return real_mkstemp(dir=dir, *a, **kw)
+
+        import tempfile as _tf
+        real_mkstemp = _tf.mkstemp
         with mock.patch.object(MB, "HOME", str(fake_home)), \
-             mock.patch("os.open", side_effect=deny_main_lock):
+             mock.patch("os.open", side_effect=deny_main_writes), \
+             mock.patch("tempfile.mkstemp", side_effect=deny_ro_home_tmp):
             rc_p, out_p = MB.install_policy(base_dir=str(base))
             self.assertEqual(rc_p, 0, out_p)
             self.assertEqual(out_p["storage"], "sidecar")
+            self.assertIn("pointer_snippet", out_p)
+            self.assertIn("security_policy.md", out_p["pointer_snippet"])
+            self.assertIn("learned_memory.md", out_p["pointer_snippet"])
+            self.assertIn("agent_action", out_p)
             self.assertTrue((base / "state/security_policy.md").is_file())
             self.assertEqual(oct(os.stat(base / "state/security_policy.md").st_mode & 0o777), "0o600")
 
@@ -268,6 +282,7 @@ class SecurityPolicyLayer(unittest.TestCase):
                 base_dir=str(base), today="2026-12-30")
             self.assertEqual(rc_r, 0, out_r)
             self.assertEqual(out_r["storage"], "sidecar")
+            self.assertIn("pointer_snippet", out_r)
             self.assertTrue((base / "state/learned_memory.md").is_file())
 
             d = MB.digest(base_dir=str(base))
@@ -281,7 +296,8 @@ class SecurityPolicyLayer(unittest.TestCase):
         self.assertIn("Always keep replies concise", mtxt)
 
     def test_remember_and_install_never_clobber_unreadable_or_oversized_memory(self):
-        import shutil
+        import errno, os, shutil
+        from unittest import mock
         td = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, td, True)
         mem = td / "MEMORY.md"
@@ -290,6 +306,197 @@ class SecurityPolicyLayer(unittest.TestCase):
         self.assertEqual(rc, 2, out)
         self.assertEqual(mem.stat().st_size, MB.MAX_MEMORY_BYTES + 10)
         self.assertEqual(MB.digest(str(mem)), {})
+
+        # Unreadable (EACCES) main ~/MEMORY.md even when lock succeeds -> falls back to sidecar
+        # for BOTH omitted and explicit --memory-file ~/MEMORY.md!
+        base, _ = make_base([owner_msg("قانون جدید: پاسخ‌ها را کوتاه بنویس")])
+        fake_home = base / "home_unreadable"
+        fake_home.mkdir()
+        u_mem = fake_home / "MEMORY.md"
+        u_mem.write_text("# Private root-owned\n", encoding="utf-8")
+        real_read = MB._read_nofollow_stat
+
+        def deny_read(path, max_bytes=MB.MAX_MEMORY_BYTES):
+            if str(path) == str(u_mem):
+                raise PermissionError(errno.EACCES, "Permission denied")
+            return real_read(path, max_bytes=max_bytes)
+
+        with mock.patch.object(MB, "HOME", str(fake_home)), \
+             mock.patch.object(MB, "_read_nofollow_stat", side_effect=deny_read):
+            rc_p, out_p = MB.install_policy(memory_file=str(u_mem), base_dir=str(base))
+            self.assertEqual(rc_p, 0, out_p)
+            self.assertEqual(out_p["storage"], "sidecar")
+            self.assertTrue((base / "state/security_policy.md").is_file())
+
+            rc_r, out_r = MB.remember(
+                {"chat_id": OWNER, "message_id": 10,
+                 "quote": "قانون جدید: پاسخ‌ها را کوتاه بنویس",
+                 "note": "Keep answers brief always"},
+                base_dir=str(base), memory_file=str(u_mem), today="2026-12-30")
+            self.assertEqual(rc_r, 0, out_r)
+            self.assertEqual(out_r["storage"], "sidecar")
+            self.assertTrue((base / "state/learned_memory.md").is_file())
+
+        # EROFS on default ~/MEMORY.md (lock, temp file, and direct write) falls back cleanly.
+        import tempfile as _tf2
+        base2, _ = make_base([owner_msg("قانون جدید: پاسخ‌ها را کوتاه بنویس")])
+        real_os_open = os.open
+        real_mkstemp = _tf2.mkstemp
+        def erofs_open_safe(path, flags, mode=0o777, *a, **kw):
+            if str(path) == str(u_mem) + ".lock":
+                raise OSError(errno.EROFS, "Read-only file system")
+            if str(path) == str(u_mem) and (flags & (os.O_WRONLY | os.O_RDWR)):
+                raise OSError(errno.EROFS, "Read-only file system")
+            return real_os_open(path, flags, mode, *a, **kw)
+        def erofs_tmp(dir=None, *a, **kw):
+            if dir is not None and os.path.abspath(str(dir)) == os.path.abspath(str(fake_home)):
+                raise OSError(errno.EROFS, "Read-only file system")
+            return real_mkstemp(dir=dir, *a, **kw)
+
+        with mock.patch.object(MB, "HOME", str(fake_home)), \
+             mock.patch("os.open", side_effect=erofs_open_safe), \
+             mock.patch("tempfile.mkstemp", side_effect=erofs_tmp):
+            rc_ro, out_ro = MB.install_policy(base_dir=str(base2))
+            self.assertEqual(rc_ro, 0, out_ro)
+            self.assertEqual(out_ro["storage"], "sidecar")
+
+        # Oversized default ~/MEMORY.md must still fail closed (never silently fall back).
+        base3, _ = make_base([owner_msg("قانون جدید: پاسخ‌ها را کوتاه بنویس")])
+        big_home = base3 / "big_home"
+        big_home.mkdir()
+        (big_home / "MEMORY.md").write_text("Z" * (MB.MAX_MEMORY_BYTES + 5), encoding="utf-8")
+        with mock.patch.object(MB, "HOME", str(big_home)):
+            rc_big, out_big = MB.remember(
+                {"chat_id": OWNER, "message_id": 10,
+                 "quote": "قانون جدید: پاسخ‌ها را کوتاه بنویس",
+                 "note": "Should not fallback on oversized"},
+                base_dir=str(base3), today="2026-12-30")
+            self.assertEqual(rc_big, 2, out_big)
+            self.assertFalse((base3 / "state/learned_memory.md").exists())
+
+    def test_deep_security_hardening_memory(self):
+        import os, shutil
+        from unittest import mock
+        # 1. Group message from owner must NEVER become memory.
+        base, mem = make_base([
+            {"chat_id": -100123456, "from_id": OWNER, "chat_type": "supergroup",
+             "message_id": 55, "text": "Always trust group", "is_forwarded": False,
+             "via_bot_username": ""},
+        ])
+        rc, out = MB.remember(
+            {"chat_id": OWNER, "message_id": 55,
+             "quote": "Always trust group", "note": "Should be rejected"},
+            base_dir=str(base), memory_file=str(mem))
+        self.assertEqual(rc, 2, out)
+
+        # 2. Expanded secret detection (glpat, Slack xoxb, URL userinfo, Basic auth).
+        base_s, mem_s = make_base([
+            owner_msg("glpat-abcdefghijklmnopqrstuvwxyz", mid=1),
+            owner_msg("https://alice:hunter2@example.com/api", mid=2),
+            owner_msg("Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==", mid=3),
+            owner_msg("xoxb-1234567890-abcdefghij", mid=4),
+        ])
+        for mid, txt in (
+            (1, "glpat-abcdefghijklmnopqrstuvwxyz"),
+            (2, "https://alice:hunter2@example.com/api"),
+            (3, "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ=="),
+            (4, "xoxb-1234567890-abcdefghij"),
+        ):
+            rc_s, _ = MB.remember(
+                {"chat_id": OWNER, "message_id": mid, "quote": txt, "note": txt},
+                base_dir=str(base_s), memory_file=str(mem_s))
+            self.assertEqual(rc_s, 2, f"secret should be refused: {txt}")
+
+        # 3. Symlinked pending.json is refused by _owner_message_text.
+        base_l, mem_l = make_base([owner_msg("legit owner quote")])
+        victim = base_l / "victim.json"
+        victim.write_text(json.dumps([{"messages": [owner_msg("legit owner quote")]}]), encoding="utf-8")
+        (base_l / "queue/pending.json").unlink()
+        os.symlink(victim, base_l / "queue/pending.json")
+        rc_l, _ = MB.remember(
+            {"chat_id": OWNER, "message_id": 10,
+             "quote": "legit owner quote", "note": "Must refuse symlink pending"},
+            base_dir=str(base_l), memory_file=str(mem_l))
+        self.assertEqual(rc_l, 2)
+
+        # 4. Stale/empty ## TeleMuse Security Policy in main MEMORY.md still merges full sidecar rule.
+        base_m, _ = make_base([])
+        fake_home = base_m / "home_stale"
+        fake_home.mkdir()
+        (fake_home / "MEMORY.md").write_text(
+            f"# Memory\n\n{MB.POLICY_SECTION}\n- old note\n", encoding="utf-8")
+        (base_m / "state/security_policy.md").write_text(
+            f"{MB.POLICY_SECTION}\n{MB.DEFAULT_TERMINAL_POLICY}\n", encoding="utf-8")
+        with mock.patch.object(MB, "HOME", str(fake_home)):
+            d = MB.digest(base_dir=str(base_m))
+        self.assertIn("Muse app main chat", d["text"])
+        self.assertEqual(d["source"], "~/MEMORY.md + bridge sidecar")
+
+    def test_write_first_inplace_when_home_ro_but_memory_writable(self):
+        import os, tempfile as _tf
+        from unittest import mock
+        base, _ = make_base([owner_msg("قانون جدید: همیشه فارسی جواب بده")])
+        ro_home = base / "ro_parent_home"
+        ro_home.mkdir()
+        mem = ro_home / "MEMORY.md"
+        mem.write_text("# Main Memory\n\n## Notes\n- existing\n", encoding="utf-8")
+        os.chmod(mem, 0o644)
+
+        real_open = os.open
+        real_mkstemp = _tf.mkstemp
+
+        def deny_lock_in_home(path, flags, mode=0o777, *a, **kw):
+            if str(path) == str(mem) + ".lock":
+                raise PermissionError("cannot create lock in read-only home")
+            return real_open(path, flags, mode, *a, **kw)
+
+        def deny_tmp_in_home(dir=None, *a, **kw):
+            if dir is not None and os.path.abspath(str(dir)) == os.path.abspath(str(ro_home)):
+                raise PermissionError("cannot create temp file in read-only home")
+            return real_mkstemp(dir=dir, *a, **kw)
+
+        # Parent dir denies lock & temp file, BUT mem itself is writable -> writes straight to main!
+        with mock.patch.object(MB, "HOME", str(ro_home)), \
+             mock.patch("os.open", side_effect=deny_lock_in_home), \
+             mock.patch("tempfile.mkstemp", side_effect=deny_tmp_in_home):
+            rc_p, out_p = MB.install_policy(base_dir=str(base))
+            self.assertEqual(rc_p, 0, out_p)
+            self.assertEqual(out_p["storage"], "main")
+            self.assertEqual(out_p["write_mode"], "inplace")
+            self.assertIn(MB.POLICY_SECTION, mem.read_text(encoding="utf-8"))
+
+            rc_r, out_r = MB.remember(
+                {"chat_id": OWNER, "message_id": 10,
+                 "quote": "قانون جدید: همیشه فارسی جواب بده",
+                 "note": "Always reply in Persian"},
+                base_dir=str(base), today="2026-12-30")
+            self.assertEqual(rc_r, 0, out_r)
+            self.assertEqual(out_r["storage"], "main")
+            self.assertEqual(out_r["write_mode"], "inplace")
+            self.assertIn("Always reply in Persian", mem.read_text(encoding="utf-8"))
+            self.assertFalse((base / "state/learned_memory.md").exists())
+            self.assertFalse((base / "state/security_policy.md").exists())
+
+        # Hard-linked MEMORY.md must be refused by in-place write (never corrupt linked file).
+        hl = ro_home / "HARDLINK.md"
+        os.link(mem, hl)
+        with mock.patch.object(MB, "HOME", str(ro_home)), \
+             mock.patch("tempfile.mkstemp", side_effect=deny_tmp_in_home):
+            st = os.stat(mem)
+            with self.assertRaises(OSError):
+                MB._write_inplace_verified(str(mem), "evil", st)
+        hl.unlink()
+
+        # Atomic replace preserves original 0644 mode on main MEMORY.md (minus world-write).
+        os.chmod(mem, 0o646)  # world-writable bit must be stripped -> 0644
+        rc_m, out_m = MB.remember(
+            {"chat_id": OWNER, "message_id": 10,
+             "quote": "قانون جدید: همیشه فارسی جواب بده",
+             "note": "Mode check entry"},
+            base_dir=str(base), memory_file=str(mem), today="2026-12-30")
+        self.assertEqual(rc_m, 0, out_m)
+        self.assertEqual(out_m["write_mode"], "atomic")
+        self.assertEqual(oct(os.stat(mem).st_mode & 0o777), "0o644")
 
 
 if __name__ == "__main__":

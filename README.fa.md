@@ -4,7 +4,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/EryxV/TeleMuse/actions/workflows/ci.yml/badge.svg)](https://github.com/EryxV/TeleMuse/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/EryxV/TeleMuse)](https://github.com/EryxV/TeleMuse/releases/tag/v1.2.0)
+[![Release](https://img.shields.io/github/v/release/EryxV/TeleMuse)](https://github.com/EryxV/TeleMuse/releases/tag/v1.3.0)
 [![Security: DM-only](https://img.shields.io/badge/access-owner%20DM--only-2ea44f.svg)](#مدل-امنیتی)
 
 [English Docs](README.md) · [راهنمای نصب ایجینت](INSTALL_FOR_AGENT.md) · [دستورهای رسانه](MEDIA_RECIPES.md) · [مشخصات کانکتور](custom-connectors/custom.telegram-bot/CONNECTOR.md)
@@ -12,7 +12,7 @@
 TeleMuse بات خصوصی تلگرام شما را داخل VM میوز و فقط از طریق Hook رسمی میوز و Bot API رسمی تلگرام متصل می‌کند؛ بدون سرور خارجی، بدون VPS، بدون بلوتوث و بدون پروتکل غیررسمی.
 
 > [!IMPORTANT]
-> TeleMuse عمداً **تک‌مالک، فقط چت خصوصی (DM-only) و fail-closed** است. گروه‌ها، افراد غریبه، پیام‌های ویرایش‌شده و threadها در سطح طراحی رد می‌شوند.
+> TeleMuse به‌صورت پیش‌فرض **تک‌مالک، DM-only و fail-closed** است. گروه‌ها کاملاً مسدودند تا زمانی که مالک صریحاً داخل گروه `/install` بزند؛ آن‌وقت **حالت فقط گفتگو و کاملاً ایزوله** فعال می‌شود (بدون فایل، بدون دکمه، بدون `MEMORY.md`، بدون دستورهای سیستمی/DM).
 
 ## ویژگی‌های کلیدی
 
@@ -35,7 +35,9 @@ TeleMuse بات خصوصی تلگرام شما را داخل VM میوز و فق
 ### حافظهٔ مشترک دوطرفه و تجربهٔ کاربری
 - **حافظهٔ دوطرفه `~/MEMORY.md`:** digest سقف‌دار (۶۰۰۰ نویسه) با حفظ جدیدترین قوانین `## Learned via Telegram` در هر wake قرار می‌گیرد و نوشتن معکوس با `memory_bridge.py remember` فقط پس از تطبیق نقل‌قول دقیق، رد فوروارد/via-bot، مسدودسازی اسرار و dedupe انجام می‌شود.
 - **بدون پیام وضعیت جعلی:** فقط ری‌اکشن زمینه‌ای (فارسی/انگلیسی از ست ۷۳ ایموجی مجاز) و تایپینگ پیوسته (`typing_keeper.py`).
-- **دستورهای مکانیکی فوری:** `/ping`، `/status`، `/health`، `/memory`، `/stop` و `/help` بدون بیداری مدل پاسخ داده می‌شوند.
+- **دستورهای مکانیکی فوری:** `/start`، `/lang`، `/ping`، `/status`، `/health`، `/memory`، `/groups`، `/stop` و `/help` بدون بیداری مدل پاسخ داده می‌شوند. منوی `/` تلگرام فقط روی چت خصوصی مالک تنظیم می‌شود و هر ۴ scope غیرمالک (`default`، `all_private_chats`، `all_group_chats`، `all_chat_administrators`) پاک‌سازی می‌شوند.
+- **حالت گروه اختیاری (فقط گفتگو):** مالک داخل گروه `/install` می‌زند تا هر کسی با ریپلای یا منشن `@bot_username` چت کند؛ با ایزوله‌سازی کامل از DM، `~/MEMORY.md`، فایل‌ها، دکمه‌ها، callbackها و دستورهای سیستمی. کنترل‌های مالک: `/disablefor <id|@user>`، `/enablefor <id|@user>`، `/disableall` (توقف موقت با حفظ لیست مسدودی و تاریخچه)، `/uninstall` (حذف کامل و پاک‌سازی داده محلی)، و در DM دستور `/groups` و `/uninstall -100...`. شامل بافر کوتاه‌مدت `ambient_messages` (۱۰ پیام آخر، سقف ۲۰۰ نویسه، TTL دوساعته، `untrusted: true`)، rate-limit، و مهاجرت سوپرگروه (`migrate_to_chat_id`). *(نکته: برای دریافت منشن ساده و بافر محیطی بدون ادمین کردن ربات، در `@BotFather` گزینهٔ `/setprivacy` → Disable را بزنید و ربات را دوباره اضافه کنید؛ ریپلای در هر حالت کار می‌کند.)*
+- **نوشتن اولویت‌دار در `~/MEMORY.md` و اشاره‌گر sidecar:** `memory_bridge.py` ابتدا روی `~/MEMORY.md` اصلی می‌نویسد (جایگزینی اتمیک با حفظ سطح دسترسی غیر `world-write`، یا نوشتن مستقیم ایمن با `O_NOFOLLOW`/`st_nlink == 1`/تطابق inode و قفل جایگزین وقتی `~` read-only است اما خود فایل قابل‌نوشتن است) و فقط هنگام منع واقعی OS به `state/security_policy.md` و `state/learned_memory.md` (`0600`) سقوط می‌کند؛ دستور `print-pointer` بلوک `## TeleMuse Sidecar Memory` را برای چت اصلی میوز چاپ می‌کند.
 - **مارک‌داون، `rtl_wrap`، `sendRichMessage`، پیش‌نمایش و رسانه:** تبدیل مارک‌داون به HTML با fallback، تابع اختیاری `rtl_wrap` ایمن در برابر بلاک‌های کد (`--rtl-wrap` یا `features.rtl_wrap: true`)، `sendRichMessage` خودکار برای جدول/پاسخ بلند، `send-draft` / `send-rich-draft`، آرشیو خروجی `.txt`/`.md` با SHA-256، رسانهٔ دوطرفه (عکس، GIF، استیکر با thumbnail صادقانه برای `.tgs`، ویدیو، ویس، صدا، آلبوم) و استخراج محدود متن اسناد.
 
 ## نصب سریع (با یک پرامپت به میوز)
