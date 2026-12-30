@@ -189,7 +189,7 @@ if [[ -s "$METRICS_FILE" && -f "$METRICS_BIN" ]]; then
 fi
 
 # 3c. One-step reply / mechanical / context tooling present
-for tool in i18n.py reply.py mechanical.py memory_bridge.py batch_context.py status.py reactions.py queue_store.py router.py typing_keeper.py metrics.py notify.py media-fetch.py doc-extract.py media-frames.py sent_archive.py warm-wait.sh; do
+for tool in i18n.py reply.py mechanical.py memory_bridge.py approval-store.py batch_context.py status.py reactions.py queue_store.py router.py typing_keeper.py metrics.py notify.py media-fetch.py doc-extract.py media-frames.py sent_archive.py warm-wait.sh; do
   if [[ -f "$BASE_DIR/bin/$tool" ]]; then ok "tool present: bin/$tool"; else err "missing bin/$tool"; fi
 done
 if [[ -f "$BASE_DIR/MEDIA_RECIPES.md" ]]; then ok "doc present: MEDIA_RECIPES.md"; else warn "missing MEDIA_RECIPES.md"; fi

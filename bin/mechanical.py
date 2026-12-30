@@ -24,7 +24,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import i18n
 
 COMMANDS = ("ping", "help", "health", "stop", "status", "memory",
-            "start", "lang", "decline_system", "export_md", "export_file")
+            "start", "lang", "approve", "deny", "decline_system",
+            "export_md", "export_file")
+APPROVAL_COMMANDS = ("approve", "deny")
 EXPORT_COMMANDS = ("export_md", "export_file")
 
 HELP_TEXT = i18n.MSG["fa"]["help"]
@@ -524,6 +526,60 @@ def _send_mech(args, base_dir, run, oid, text, buttons=None, chosen_lang=None):
     return (0 if ok else 1), out
 
 
+def _handle_approval(args, base_dir, run, oid):
+    """Handle single-use approve:<id> / deny:<id> inline buttons (soft approvals only)."""
+    import importlib.util
+    import re as _re
+    cb_id = getattr(args, "callback_id", None)
+    lk = i18n.get_lang(base_dir)
+    if not cb_id:
+        return 2, {"ok": False, "error": "approval requires inline callback"}
+    action = getattr(args, "action", "") or ""
+    base_a, _, aid = action.partition(":")
+    if base_a not in APPROVAL_COMMANDS or not _re.fullmatch(r"ap_[0-9a-f]{16,64}", aid or ""):
+        return 2, {"ok": False, "error": "invalid approval callback action"}
+    spec = importlib.util.spec_from_file_location(
+        "telemuse_approval_store",
+        os.path.join(os.path.dirname(os.path.abspath(__file__)), "approval-store.py"),
+    )
+    astore = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(astore)
+    qdir = os.path.join(base_dir, "queue")
+    cfg_path = os.path.join(base_dir, "config.json")
+    rc, res = astore.decide_record(
+        qdir, cfg_path, aid, base_a, oid, str(oid),
+        thread_id=None, bot_id=None, source="telegram",
+    )
+    err = res.get("error") or ""
+    summary = str(res.get("summary") or "")[:120]
+    if rc == 0 and res.get("status") == "APPROVED":
+        toast = i18n.t("approval_approved_toast", lk)
+        text = i18n.t("approval_approved", lk, summary=summary or "—", aid=aid)
+    elif rc == 0 and res.get("status") == "DENIED":
+        toast = i18n.t("approval_denied_toast", lk)
+        text = i18n.t("approval_denied", lk, summary=summary or "—", aid=aid)
+    elif err == "platform_or_high_risk_requires_app":
+        toast = i18n.t("approval_platform_toast", lk)
+        text = i18n.t("approval_platform_only", lk)
+    elif err == "approval_expired":
+        toast = i18n.t("approval_expired_toast", lk)
+        text = i18n.t("approval_expired", lk, aid=aid)
+    elif err.startswith("already_"):
+        toast = i18n.t("approval_already_decided", lk, status=res.get("status", ""))[:64]
+        text = i18n.t("approval_already_decided", lk, status=res.get("status", ""))
+    else:
+        toast = i18n.t("approval_not_found", lk)[:64]
+        text = i18n.t("approval_not_found", lk)
+    run([sys.executable, "-S", helper_path(base_dir), "answer-callback",
+         "--callback-query-id", cb_id, "--text", toast], timeout=8)
+    run([sys.executable, "-S", helper_path(base_dir), "remove-keyboard",
+         "--chat-id", str(oid), "--message-id", str(args.message_id)], timeout=8)
+    send_rc, send_out = _send_mech(args, base_dir, run, oid, text)
+    send_out["approval_id"] = aid
+    send_out["approval_status"] = res.get("status") or err
+    return (0 if rc == 0 and send_rc == 0 else rc or send_rc), send_out
+
+
 def do_mechanical(args, base_dir=BASE_DIR, runner=None):
     run = runner or run_cmd
     oid = owner_id(base_dir)
@@ -534,6 +590,8 @@ def do_mechanical(args, base_dir=BASE_DIR, runner=None):
         return 2, {"ok": False, "error": f"unknown mechanical command {args.command}"}
     if args.command in EXPORT_COMMANDS:
         return do_export(args, base_dir=base_dir, runner=runner)
+    if args.command in APPROVAL_COMMANDS:
+        return _handle_approval(args, base_dir, run, oid)
     if args.command == "lang":
         return _handle_lang(args, base_dir, run, oid)
     now = time.time()

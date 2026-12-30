@@ -112,6 +112,20 @@ MSG = {
         "unknown": "نامشخص",
         "ago": "{dur} پیش",
         "lang_toast": "زبان: فارسی 🇮🇷",
+        "approval_approved": "✅ تأیید شد: {summary}\n(شناسه: `{aid}`)",
+        "approval_approved_toast": "تأیید شد ✅",
+        "approval_denied": "❌ رد شد: {summary}\n(شناسه: `{aid}`)",
+        "approval_denied_toast": "رد شد ❌",
+        "approval_expired": "⌛ مهلت این درخواست تأیید تمام شده است (`{aid}`).",
+        "approval_expired_toast": "منقضی شده ⌛",
+        "approval_already_decided": "ℹ️ این درخواست قبلاً تعیین تکلیف شده است (وضعیت: `{status}`).",
+        "approval_not_found": "⚠️ این درخواست تأیید پیدا نشد.",
+        "approval_platform_only": (
+            "🔒 این اقدام پرریسک یا مربوط به مجوزهای پلتفرم میوز است و با دکمهٔ "
+            "تلگرام تأیید نمی‌شود.\nلطفاً آن را مستقیم داخل **اپ میوز (چت اصلی)** "
+            "تأیید یا رد کنید."
+        ),
+        "approval_platform_toast": "نیازمند تأیید داخل اپ میوز 🔒",
     },
     "en": {
         "help": (
@@ -196,6 +210,20 @@ MSG = {
         "unknown": "unknown",
         "ago": "{dur} ago",
         "lang_toast": "Language: English 🇬🇧",
+        "approval_approved": "✅ Approved: {summary}\n(ID: `{aid}`)",
+        "approval_approved_toast": "Approved ✅",
+        "approval_denied": "❌ Denied: {summary}\n(ID: `{aid}`)",
+        "approval_denied_toast": "Denied ❌",
+        "approval_expired": "⌛ This approval request has expired (`{aid}`).",
+        "approval_expired_toast": "Expired ⌛",
+        "approval_already_decided": "ℹ️ This request has already been decided (status: `{status}`).",
+        "approval_not_found": "⚠️ Approval request not found.",
+        "approval_platform_only": (
+            "🔒 This is a high-risk or Muse-platform action and cannot be "
+            "approved from Telegram.\nPlease approve or deny it directly inside "
+            "the **Muse app (main chat)**."
+        ),
+        "approval_platform_toast": "Approve inside Muse app 🔒",
     },
 }
 

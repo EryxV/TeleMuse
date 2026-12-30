@@ -242,6 +242,21 @@ Optional tests skip cleanly when `python-docx`, `openpyxl`, `pdftotext`, or `ope
 
 Whoever controls your Telegram account is treated as you. Enable Telegram two-step verification and keep the bot username private.
 
+### Approvals: Telegram Buttons vs. Muse App Only
+
+TeleMuse wires single-use `approve:<id>` / `deny:<id>` inline buttons to `bin/approval-store.py` (30-minute TTL, `SHA-256` payload binding, `owner_id` DM-only, fail-closed risk gating). **Denying** from Telegram is always allowed; **approving** from Telegram is strictly limited to non-destructive, internal actions:
+
+| Action type | Telegram button? | Where to approve |
+|---|---|---|
+| Export/send a prepared report or file | Yes (`approve:<id>`) | Telegram DM or Muse app |
+| Archive old `dead_letter.jsonl` records | Yes (`approve:<id>`) | Telegram DM or Muse app |
+| Create a reminder / draft / summary / preference | Yes (`approve:<id>`) | Telegram DM or Muse app |
+| VPS/VM terminal, shell, package install/update | **No** (refused) | **Muse app (main chat)** |
+| Bridge/hook/config changes (`config.json`, `hooks/`) | **No** (refused) | **Muse app (main chat)** |
+| Site permissions (`Always allow this site`) | **No** (platform gate) | **Muse app prompt** |
+| Payments, purchases, transfers, logins, tokens | **No** (refused) | **Muse app (main chat)** |
+| Destructive deletes or external/public posting | **No** (refused) | **Muse app (main chat)** |
+
 ## Acknowledgments
 
 Special thanks to the open-source authors and projects whose work inspired and helped shape TeleMuse:

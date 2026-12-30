@@ -43,7 +43,7 @@ MECHANICAL_COMMANDS = ("ping", "help", "health", "stop", "status", "memory",
 # export_md:<id> / export_file:<id> re-send the owner's own archived
 # reply text as a file (mechanical.py revalidates archive id + hash).
 # lang:fa / lang:en switches the bridge response language.
-MECHANICAL_CALLBACK_ACTIONS = ("export_md", "export_file", "lang")
+MECHANICAL_CALLBACK_ACTIONS = ("export_md", "export_file", "lang", "approve", "deny")
 
 
 def _mechanical_callback(action):
@@ -53,6 +53,8 @@ def _mechanical_callback(action):
     base, _, suffix = str(action).partition(":")
     if base == "lang":
         return base if suffix in ("fa", "en") else None
+    if base in ("approve", "deny"):
+        return base if re.fullmatch(r"ap_[0-9a-f]{16,64}", suffix) else None
     if base in MECHANICAL_CALLBACK_ACTIONS and suffix:
         return base
     return None

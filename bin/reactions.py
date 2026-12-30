@@ -84,6 +84,7 @@ _MECHANICAL_REACTIONS = {
     "ping": "⚡", "help": "🤓", "health": "💯",
     "status": "👀", "memory": "🤓", "stop": "🫡",
     "start": "🤗", "lang": "👌",
+    "approve": "👌", "deny": "🫡",
     "decline_system": "🫡",
     "export_md": "✍", "export_file": "✍",
 }

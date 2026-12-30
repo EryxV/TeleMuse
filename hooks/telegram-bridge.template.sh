@@ -515,7 +515,7 @@ if [[ "$(printf '%s' "$mechanical_msgs" | jq -r 'length')" != "0" ]]; then
     m_cb="$(printf '%s' "$_mech_entry" | jq -r '.callback_id // ""')"
     m_action="$(printf '%s' "$_mech_entry" | jq -r '.callback_action // ""')"
     m_text="$(printf '%s' "$_mech_entry" | jq -r '.text // ""')"
-    case "$m_cmd" in ping|help|health|stop|status|memory|start|lang|decline_system|export_md|export_file) ;; *) continue ;; esac
+    case "$m_cmd" in ping|help|health|stop|status|memory|start|lang|approve|deny|decline_system|export_md|export_file) ;; *) continue ;; esac
     [[ "$m_cid" == "$OWNER_ID" && "$m_mid" =~ ^[0-9]+$ ]] || continue
     [[ -z "$m_tg" || "$m_tg" =~ ^[0-9]+$ ]] || m_tg=""
     [[ -z "$m_cb" || "$m_cb" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || continue
