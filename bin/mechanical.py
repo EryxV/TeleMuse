@@ -228,7 +228,12 @@ def write_stop_marker(base_dir, chat_id, message_id, stopped_at, landed_at=None)
         and not isinstance(landed_at, bool) else time.time()
     marker = {"stopped_at": stopped_at, "chat_id": chat_id,
               "message_id": message_id, "landed_at": landed}
-    with open(path + ".lock", "a+", encoding="utf-8") as lock_fh:
+    import stat as _stat
+    _lfd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    if not _stat.S_ISREG(os.fstat(_lfd).st_mode):
+        os.close(_lfd)
+        raise OSError("lock path is not a regular file")
+    with os.fdopen(_lfd, "r+", encoding="utf-8") as lock_fh:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
         try:
             existing = None

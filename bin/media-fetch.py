@@ -303,7 +303,12 @@ def record_index(media_dir, message_id, kind, local_path, file_name="",
     os.makedirs(media_dir, exist_ok=True)
     path = _index_path(media_dir)
     try:
-        with open(path + ".lock", "a+", encoding="utf-8") as lock_fh:
+        import stat as _stat
+        _lfd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        if not _stat.S_ISREG(os.fstat(_lfd).st_mode):
+            os.close(_lfd)
+            raise OSError("lock path is not a regular file")
+        with os.fdopen(_lfd, "r+", encoding="utf-8") as lock_fh:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
             entries = _load_index(media_dir, quarantine=True)
             entries[str(message_id)] = {
@@ -392,7 +397,12 @@ def log_event(media_dir, event):
         path = os.path.join(qdir, "media-events.jsonl")
         row = {"ts": round(time.time(), 2)}
         row.update(event)
-        with open(path + ".lock", "a+", encoding="utf-8") as lock_fh:
+        import stat as _stat
+        _lfd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        if not _stat.S_ISREG(os.fstat(_lfd).st_mode):
+            os.close(_lfd)
+            raise OSError("lock path is not a regular file")
+        with os.fdopen(_lfd, "r+", encoding="utf-8") as lock_fh:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
             lines = []
             if os.path.isfile(path):

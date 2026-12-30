@@ -93,7 +93,12 @@ def main():
     safe_key = f"typing_{args.chat_id}_{tid or 'main'}_{args.message_id}".replace("-", "m")
     lock_path = os.path.join(keeper_dir, f"{safe_key}.lock")
 
-    with open(lock_path, "a+", encoding="utf-8") as lfh:
+    import stat as _stat
+    _lfd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    if not _stat.S_ISREG(os.fstat(_lfd).st_mode):
+        os.close(_lfd)
+        return 0
+    with os.fdopen(_lfd, "r+", encoding="utf-8") as lfh:
         try:
             fcntl.flock(lfh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:

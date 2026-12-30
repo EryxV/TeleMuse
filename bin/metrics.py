@@ -35,8 +35,13 @@ def _percentile(sorted_vals, pct):
 
 def record_metric(path, entry):
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    import stat as _stat
     lock_path = path + ".lock"
-    with open(lock_path, "a+", encoding="utf-8") as lfh:
+    _lfd = os.open(lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    if not _stat.S_ISREG(os.fstat(_lfd).st_mode):
+        os.close(_lfd)
+        raise OSError("lock path is not a regular file")
+    with os.fdopen(_lfd, "r+", encoding="utf-8") as lfh:
         fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
         try:
             lines = []

@@ -139,7 +139,12 @@ def clear_stop_marker(base_dir, expected=None):
     path = os.path.join(base_dir, "queue", "stop.json")
     try:
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        with open(path + ".lock", "a+", encoding="utf-8") as lock_fh:
+        import stat as _stat
+        _lfd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        if not _stat.S_ISREG(os.fstat(_lfd).st_mode):
+            os.close(_lfd)
+            raise OSError("lock path is not a regular file")
+        with os.fdopen(_lfd, "r+", encoding="utf-8") as lock_fh:
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
             try:
                 current = stop_marker(base_dir)
@@ -566,7 +571,12 @@ def _append_handled_key(base_dir, chat_id, key):
     import tempfile
     path = os.path.join(base_dir, "state", f"{chat_id}.json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".lock", "a+", encoding="utf-8") as lock_fh:
+    import stat as _stat
+    _lfd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    if not _stat.S_ISREG(os.fstat(_lfd).st_mode):
+        os.close(_lfd)
+        raise OSError("lock path is not a regular file")
+    with os.fdopen(_lfd, "r+", encoding="utf-8") as lock_fh:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
         try:
             data = load_state(base_dir, chat_id)

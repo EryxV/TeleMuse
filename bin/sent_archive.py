@@ -83,7 +83,12 @@ def _prune(entries, now):
 def _locked(base_dir, fn):
     path = archive_path(base_dir)
     os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path + ".lock", "a+", encoding="utf-8") as lock_fh:
+    import stat as _stat
+    _lfd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    if not _stat.S_ISREG(os.fstat(_lfd).st_mode):
+        os.close(_lfd)
+        raise OSError("lock path is not a regular file")
+    with os.fdopen(_lfd, "r+", encoding="utf-8") as lock_fh:
         fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX)
         try:
             entries = _prune(_load(base_dir, quarantine=True), time.time())

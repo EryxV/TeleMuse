@@ -54,7 +54,12 @@ import fcntl, json, os, tempfile
 media = os.environ["MEDIA_DIR"]
 path = os.path.join(media, "media-index.json")
 try:
-    with open(path + ".lock", "a+") as lock:
+    import stat as _stat
+    _lfd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    if not _stat.S_ISREG(os.fstat(_lfd).st_mode):
+        os.close(_lfd)
+        raise OSError("lock path is not a regular file")
+    with os.fdopen(_lfd, "r+") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
