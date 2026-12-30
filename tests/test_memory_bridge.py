@@ -132,5 +132,61 @@ class Remember(unittest.TestCase):
         self.assertEqual(rc, 0, out)
 
 
+class SecurityPolicyLayer(unittest.TestCase):
+    def test_install_policy_creates_0600_and_is_idempotent(self):
+        import os, shutil
+        td = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, td, True)
+        mem = td / "MEMORY.md"
+        rc, out = MB.install_policy(str(mem))
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(out["installed"])
+        self.assertEqual(oct(os.stat(mem).st_mode & 0o777), "0o600")
+        text = mem.read_text(encoding="utf-8")
+        self.assertIn(MB.POLICY_SECTION, text)
+        self.assertIn("Muse app", text)
+        # Re-running is idempotent and never duplicates.
+        rc2, out2 = MB.install_policy(str(mem))
+        self.assertEqual(rc2, 0, out2)
+        self.assertTrue(out2["deduped"])
+        self.assertEqual(mem.read_text(encoding="utf-8").count(MB.POLICY_SECTION), 1)
+
+    def test_install_policy_refuses_symlink(self):
+        import os, shutil
+        td = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, td, True)
+        target = td / "real.md"
+        target.write_text("# Real\n", encoding="utf-8")
+        link = td / "MEMORY.md"
+        os.symlink(target, link)
+        rc, out = MB.install_policy(str(link))
+        self.assertEqual(rc, 2)
+        self.assertFalse(out["ok"])
+        self.assertEqual(target.read_text(encoding="utf-8"), "# Real\n")
+        self.assertEqual(MB.digest(str(link)), {})
+
+    def test_digest_pins_security_policy_when_truncated(self):
+        import shutil
+        td = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, td, True)
+        mem = td / "MEMORY.md"
+        filler_a = "A" * 4500 + "\n"
+        filler_b = "\n" + "B" * 4500
+        mem.write_text(
+            f"# Memory\n{filler_a}\n"
+            f"{MB.POLICY_SECTION}\n{MB.DEFAULT_TERMINAL_POLICY}\n\n"
+            f"{MB.SECTION}\n- [2026-12-30, Telegram] Be brief\n"
+            f"{filler_b}",
+            encoding="utf-8",
+        )
+        d = MB.digest(str(mem), cap=6000)
+        self.assertTrue(d["truncated"])
+        self.assertIn(MB.POLICY_SECTION, d["text"])
+        self.assertIn("Muse app", d["text"])
+        self.assertIn(MB.SECTION, d["text"])
+        self.assertIn("Be brief", d["text"])
+        self.assertLessEqual(len(d["text"]), 6000)
+
+
 if __name__ == "__main__":
     unittest.main()

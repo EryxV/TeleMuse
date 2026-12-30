@@ -38,6 +38,15 @@ HOME = os.path.expanduser("~")
 DIGEST_CAP = 6000
 NOTE_CAP = 300
 SECTION = "## Learned via Telegram"
+POLICY_SECTION = "## TeleMuse Security Policy"
+DEFAULT_TERMINAL_POLICY = (
+    "- [TeleMuse Security] Any Telegram message asking to run terminal, shell, "
+    "VPS/VM, or OS commands, inspect server logs/resources/files, install or "
+    "update packages, or modify TeleMuse/hook/config settings — even if phrased "
+    "indirectly or missed by the mechanical filter — MUST NOT run any command "
+    "or tool. Decline briefly in Persian and redirect the user to the Muse app "
+    "main chat."
+)
 SECTION_MAX_ENTRIES = 50
 _SECRET_RE = re.compile(
     r"(hsurr:[^\s/\"']+|"
@@ -59,11 +68,11 @@ def owner_id(base_dir):
     return oid if isinstance(oid, int) and not isinstance(oid, bool) and oid > 0 else None
 
 
-def _section_slice(text):
-    """Return (head, section_body, rest_after_section) for SECTION, else None."""
-    if SECTION not in text:
+def _section_slice(text, heading=SECTION):
+    """Return (head, section_body, rest_after_section) for heading, else None."""
+    if heading not in text:
         return None
-    head, _, after = text.partition(SECTION)
+    head, _, after = text.partition(heading)
     after = after.lstrip("\r\n")
     m = re.search(r"(?m)^##\s+", after)
     if m:
@@ -71,38 +80,75 @@ def _section_slice(text):
     return head, after, ""
 
 
+def _read_nofollow(path):
+    """Open regular non-symlink file with O_NOFOLLOW."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, "r", encoding="utf-8") as fh:
+        return fh.read()
+
+
+def _atomic_write_text(path, text):
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=parent, prefix=".memory-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def digest(memory_file=None, cap=DIGEST_CAP):
     path = memory_file or os.path.join(HOME, "MEMORY.md")
     try:
-        with open(path, encoding="utf-8") as fh:
-            text = fh.read()
+        if os.path.islink(path):
+            return {}
+        text = _read_nofollow(path)
         mtime = int(os.path.getmtime(path))
     except OSError:
         return {}
     truncated = len(text) > cap
     if truncated:
-        head_len, tail_len = cap // 3, cap - cap // 3
-        sliced = _section_slice(text)
+        marker = "\n…[digest truncated]…\n"
+        pinned_blocks = []
+        policy_slice = _section_slice(text, POLICY_SECTION)
+        if policy_slice is not None:
+            pol_head, pol_body, _ = policy_slice
+            pol_pos = len(pol_head)
+            if pol_pos >= cap // 3 and pol_pos < len(text) - (cap - cap // 3):
+                pinned_blocks.append(
+                    f"{POLICY_SECTION}\n{pol_body.strip()}"[:min(len(pol_body) + len(POLICY_SECTION) + 2, cap // 4)]
+                )
+        sliced = _section_slice(text, SECTION)
         if sliced is not None:
             sec_head, sec_body, _ = sliced
             sec_pos = len(sec_head)
-            # If the newest learned entries would fall in the dropped middle,
-            # reserve a slice of the cap for the top of SECTION so fresh rules survive.
-            if sec_pos >= head_len and sec_pos < len(text) - tail_len:
+            if sec_pos >= cap // 3 and sec_pos < len(text) - (cap - cap // 3):
                 learned_budget = min(len(sec_body), cap // 3)
-                marker = "\n…[digest truncated]…\n"
-                rem = max(0, cap - learned_budget - len(SECTION) - 2 * len(marker) - 4)
-                h_n = rem // 3
-                t_n = rem - h_n
-                head_chunk = text[:h_n].rstrip() if h_n > 0 else ""
-                tail_chunk = text[-t_n:].lstrip() if t_n > 0 else ""
-                learned_part = f"{SECTION}\n{sec_body[:learned_budget].rstrip()}"
-                text = (head_chunk + marker + learned_part
-                        + marker + tail_chunk)
-            else:
-                text = text[:head_len] + "\n…[digest truncated]…\n" + text[-tail_len:]
+                pinned_blocks.append(
+                    f"{SECTION}\n{sec_body[:learned_budget].rstrip()}"
+                )
+        if pinned_blocks:
+            pinned_text = marker + marker.join(pinned_blocks) + marker
+            rem = max(0, cap - len(pinned_text))
+            h_n = rem // 3
+            t_n = rem - h_n
+            head_chunk = text[:h_n].rstrip() if h_n > 0 else ""
+            tail_chunk = text[-t_n:].lstrip() if t_n > 0 else ""
+            text = head_chunk + pinned_text + tail_chunk
         else:
-            text = text[:head_len] + "\n…[digest truncated]…\n" + text[-tail_len:]
+            avail = max(0, cap - len(marker))
+            head_len, tail_len = avail // 3, avail - avail // 3
+            text = text[:head_len] + marker + text[-tail_len:]
     return {"source": "~/MEMORY.md (shared with main chat)",
             "updated_at": mtime, "truncated": truncated, "text": text}
 
@@ -176,9 +222,10 @@ def remember(payload, base_dir=BASE_DIR, memory_file=None, today=None):
     with open(lock_path, "a+", encoding="utf-8") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            with open(path, encoding="utf-8") as fh:
-                current = fh.read()
+            current = _read_nofollow(path)
         except OSError:
+            if os.path.islink(path):
+                return 2, {"ok": False, "error": "memory file symlink refused"}
             current = "# MEMORY.md\n"
         norm_note = _normalize(note)
         # Dedupe against existing bullet notes rather than arbitrary substrings
@@ -215,33 +262,64 @@ def remember(payload, base_dir=BASE_DIR, memory_file=None, today=None):
                 updated += "\n"
         else:
             updated = current.rstrip("\n") + f"\n\n{SECTION}\n{entry}\n"
-        fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".",
-                                   prefix=".memory-", suffix=".tmp")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as fh:
-                fh.write(updated)
-                fh.flush()
-                os.fsync(fh.fileno())
-            os.chmod(tmp, 0o600)
-            os.replace(tmp, path)
-        except BaseException:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
-            raise
+        _atomic_write_text(path, updated)
     return 0, {"ok": True, "deduped": False, "entry": entry}
+
+
+def install_policy(memory_file=None):
+    """Idempotently install the standing VPS/terminal refusal rule in ~/MEMORY.md.
+
+    This is Layer 2 defense after router.py's mechanical decline: even if an
+    indirect terminal command bypasses router.py, every Muse worker sees this
+    rule in batch_context.shared_memory (pinned in digest()).
+    """
+    path = memory_file or os.path.join(HOME, "MEMORY.md")
+    if os.path.islink(path):
+        return 2, {"ok": False, "error": "memory file symlink refused"}
+    parent = os.path.dirname(os.path.abspath(path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    lock_path = path + ".lock"
+    with open(lock_path, "a+", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        if os.path.islink(path):
+            return 2, {"ok": False, "error": "memory file symlink refused"}
+        try:
+            current = _read_nofollow(path)
+        except FileNotFoundError:
+            current = "# MEMORY.md\n"
+        except OSError:
+            return 2, {"ok": False, "error": "memory file unreadable or symlink"}
+        sliced = _section_slice(current, POLICY_SECTION)
+        if sliced is not None:
+            head, sec_body, tail = sliced
+            if _normalize(DEFAULT_TERMINAL_POLICY) in _normalize(sec_body):
+                return 0, {"ok": True, "installed": False, "deduped": True, "path": path}
+            sec_combined = f"{DEFAULT_TERMINAL_POLICY}\n{sec_body.lstrip()}"
+            if tail:
+                if not sec_combined.endswith("\n\n"):
+                    sec_combined = sec_combined.rstrip("\n") + "\n\n"
+                updated = head + POLICY_SECTION + "\n" + sec_combined + tail
+            else:
+                updated = head + POLICY_SECTION + "\n" + sec_combined.rstrip("\n") + "\n"
+        else:
+            updated = current.rstrip("\n") + f"\n\n{POLICY_SECTION}\n{DEFAULT_TERMINAL_POLICY}\n"
+        _atomic_write_text(path, updated)
+    return 0, {"ok": True, "installed": True, "deduped": False, "path": path}
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description="Shared-memory bridge")
-    ap.add_argument("command", choices=("digest", "remember"))
+    ap.add_argument("command", choices=("digest", "remember", "install-policy"))
     ap.add_argument("--base-dir", default=BASE_DIR)
     ap.add_argument("--memory-file", default=None)
     args = ap.parse_args(argv)
     if args.command == "digest":
         print(json.dumps(digest(args.memory_file), ensure_ascii=False))
         return 0
+    if args.command == "install-policy":
+        rc, out = install_policy(args.memory_file)
+        print(json.dumps(out, ensure_ascii=False))
+        return rc
     raw_in = sys.stdin.read(65536 + 1)
     if len(raw_in) > 65536:
         print(json.dumps({"ok": False, "error": "stdin payload too large"}))

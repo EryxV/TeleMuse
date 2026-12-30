@@ -197,6 +197,12 @@ for bin in ffmpeg ffprobe pdftotext; do
   if command -v "$bin" >/dev/null 2>&1; then ok "media binary found: $bin"; else warn "media binary missing: $bin"; fi
 done
 
+if [[ -f "$HOME/MEMORY.md" ]] && grep -q '^## TeleMuse Security Policy' "$HOME/MEMORY.md"; then
+  ok "Layer 2 terminal-refusal policy present in ~/MEMORY.md"
+else
+  warn "Layer 2 terminal-refusal policy missing from ~/MEMORY.md (run: python3 -S $BASE_DIR/bin/memory_bridge.py install-policy)"
+fi
+
 # 3e. Installed copies must hash-match bridge sources (helper + hook prompt)
 BRIDGE_HELPER="$BASE_DIR/custom-connectors/custom.telegram-bot/bin/telegram_bot.py"
 if [[ -f "$HELPER" && -f "$BRIDGE_HELPER" ]]; then

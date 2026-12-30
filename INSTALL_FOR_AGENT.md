@@ -198,6 +198,18 @@ EOF
 chmod 700 ~/hooks/scripts/telegram-bridge.sh
 ```
 
+**Install Layer 2 terminal-refusal policy in shared agent memory (`~/MEMORY.md`):**
+This is the fallback layer behind `router.py`'s mechanical decline — even if an
+indirect request to run a terminal/VPS/VM command slips past the mechanical
+filter, every Muse worker sees this rule in `batch_context.shared_memory`
+(pinned so truncation never drops it) and redirects the user to the Muse app:
+
+```bash
+python3 -S ~/workspace/telegram-bridge/bin/memory_bridge.py install-policy
+```
+Confirm it returns `"ok": true` (safe and idempotent — re-running never
+duplicates or overwrites existing memory).
+
 ---
 
 ## Step 7 — Run Offline & Live Verification
