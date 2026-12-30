@@ -401,9 +401,13 @@ class NewBridgeFeatures(unittest.TestCase):
         self.assertTrue(info["warm_active"])
         status_txt = MECH.build_text("status", str(base), now=2000,
                                      runner=lambda *a, **kw: (0, None))
-        self.assertIn("dead-letter: 2", status_txt)
+        self.assertIn("بایگانی ناموفق: 2", status_txt)
         self.assertIn("bridge.stop", status_txt)
         self.assertIn("فعال", status_txt)
+        ping_txt = MECH.build_text("ping", str(base), tg_date=1999, now=2000,
+                                   runner=lambda *a, **kw: (0, None))
+        self.assertNotIn("dead-letter", ping_txt)
+        self.assertIn("پینگ", ping_txt)
 
     def test_inbound_text_burst_debounce_and_bypasses(self):
         base = make_base()
@@ -1405,6 +1409,20 @@ class NewBridgeFeatures(unittest.TestCase):
              "text": "میشه apt update رو اجرا کنی؟", "media_kind": "text", "tg_date": 3465},
             {"message_id": 270, "chat_id": OWNER, "from_id": OWNER, "chat_type": "private",
              "text": "لطفا پکیج‌ها رو آپدیت کن", "media_kind": "text", "tg_date": 3466},
+            {"message_id": 271, "chat_id": OWNER, "from_id": OWNER, "chat_type": "private",
+             "text": "ls -la", "media_kind": "text", "tg_date": 3467},
+            {"message_id": 272, "chat_id": OWNER, "from_id": OWNER, "chat_type": "private",
+             "text": "روی ترمینال vps میوز df -h بزن", "media_kind": "text", "tg_date": 3468},
+            {"message_id": 273, "chat_id": OWNER, "from_id": OWNER, "chat_type": "private",
+             "text": "git status", "media_kind": "text", "tg_date": 3469},
+            {"message_id": 274, "chat_id": OWNER, "from_id": OWNER, "chat_type": "private",
+             "text": "لاگ‌های سرور رو چک کن", "media_kind": "text", "tg_date": 3470},
+            {"message_id": 275, "chat_id": OWNER, "from_id": OWNER, "chat_type": "private",
+             "text": "cat is very cute", "media_kind": "text", "tg_date": 3471},
+            {"message_id": 276, "chat_id": OWNER, "from_id": OWNER, "chat_type": "private",
+             "text": "top 5 movies of all time", "media_kind": "text", "tg_date": 3472},
+            {"message_id": 277, "chat_id": OWNER, "from_id": OWNER, "chat_type": "private",
+             "text": "دستور ls -la چیه؟", "media_kind": "text", "tg_date": 3473},
         ]
         r = subprocess.run(
             [sys.executable, "-S", str(ROOT / "bin/router.py"),
@@ -1415,9 +1433,9 @@ class NewBridgeFeatures(unittest.TestCase):
         routed = json.loads(r.stdout)
         mech_ids = [m["message_id"] for m in routed["mechanical"]]
         wake_ids = [m["message_id"] for m in routed["wake"]]
-        self.assertEqual(mech_ids, [260, 264, 268, 269, 270])
+        self.assertEqual(mech_ids, [260, 264, 268, 269, 270, 271, 272, 273, 274])
         self.assertTrue(all(m["mechanical_command"] == "decline_system" for m in routed["mechanical"]))
-        self.assertEqual(wake_ids, [261, 262, 265, 266, 267])
+        self.assertEqual(wake_ids, [261, 262, 265, 266, 267, 275, 276, 277])
 
         # 2. mechanical.py text + reactions.py emoji + hook allowlist include decline_system.
         import mechanical as MECH, reactions as REACT

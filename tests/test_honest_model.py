@@ -232,7 +232,8 @@ class HonestCommands(unittest.TestCase):
     def test_help_lists_only_instant(self):
         for cmd in ("/ping", "/status", "/health", "/stop", "/help"):
             self.assertIn(cmd, MECH.HELP_TEXT)
-        self.assertIn("بدون بیدار کردن مدل", MECH.HELP_TEXT)
+        self.assertIn("بدون مصرف توکن", MECH.HELP_TEXT)
+        self.assertIn("اپ میوز", MECH.HELP_TEXT)
         self.assertNotIn("/new", MECH.HELP_TEXT)
 
     def test_ping_no_get_me_no_fake_zero(self):
@@ -275,8 +276,8 @@ class HonestCommands(unittest.TestCase):
         text = MECH.build_text(
             "health", str(base), now=time.time(),
             runner=lambda argv, timeout=30: (0, summary))
-        self.assertIn("مدل (n=1)", text)
-        self.assertIn("مکانیکی (n=1)", text)
+        self.assertIn("مدل (1 پیام)", text)
+        self.assertIn("دستورهای فوری (1 پیام)", text)
 
 
 class HookHonesty(unittest.TestCase):

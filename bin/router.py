@@ -84,44 +84,77 @@ def _norm_intent_text(text):
     return re.sub(r"\s+", " ", t).strip()
 
 
-# High-confidence imperative system/package/bridge-change requests arriving
-# via Telegram. Handled mechanically (zero tokens, no worker wake) so they
-# cannot stall a Muse worker or drag co-landed healthy messages into
-# DEAD_LETTER. Informational questions ("what is apt?", "چیه؟") pass through.
+# High-confidence imperative VPS/VM terminal, OS, package, or bridge-change
+# requests arriving via Telegram. Handled mechanically (zero tokens, no worker
+# wake) so they are immediately redirected to the Muse app and cannot stall a
+# worker or drag co-landed healthy messages into DEAD_LETTER.
+# Informational questions ("what is apt?", "چیه؟") pass through.
 _INFO_QUESTION_RE = re.compile(
     r"(?:\b(?:what\s+(?:is|are|does)|how\s+(?:to|do|does)|explain|why\s+(?:is|does|did)|difference)\b|"
-    r"(?:چیه|چیست|یعنی\s+چی|چطور|چجوری|توضیح\s+بده|فرقش|چه\s+فرقی))"
+    r"(?:چیه|چیست|یعنی\s+چی|توضیح\s+بده|فرقش|چه\s+فرقی))"
 )
 _DIRECT_SYS_CMD_RE = re.compile(
-    r"^\s*(?:sudo\s+|apt(?:-get)?\s+(?:update|upgrade|full-upgrade|dist-upgrade|autoremove|install|remove|purge)\b|"
-    r"dpkg\s+-|systemctl\s+|service\s+\S+\s+(?:start|stop|restart|reload)|"
-    r"crontab\s+|chmod\s+|chown\s+|rm\s+-rf\b|reboot\b|shutdown\b)"
+    r"^\s*(?:[$#]\s+)?`?(?:"
+    r"sudo\s+|su\s+|"
+    r"apt(?:-get)?\s+(?:update|upgrade|full-upgrade|dist-upgrade|autoremove|install|remove|purge)\b|"
+    r"dpkg\s+-|snap\s+(?:install|remove|refresh|list)\b|"
+    r"(?:yum|dnf|apk|pacman)\s+(?:update|upgrade|install|remove)\b|"
+    r"systemctl\s+|service\s+\S+\s+(?:start|stop|restart|reload|status)\b|"
+    r"journalctl\b|dmesg\b|crontab\b|"
+    r"chmod\s+|chown\s+|chgrp\s+|rm\s+-[a-zA-Z]*[rf]|"
+    r"reboot\b|shutdown\b|poweroff\b|halt\b|"
+    r"(?:kill|pkill|killall)\s+|"
+    r"(?:mkdir|touch|rmdir)\s+\S+|"
+    r"(?:mv|cp)\s+(?:-[a-zA-Z]+\s+)*(?:/|~|\./)|"
+    r"(?:ls|ps|top|htop|pwd|env|printenv|whoami|uname|df|free|du|uptime)\s*(?:`|$)|"
+    r"ls\s+-[a-zA-Z]+|ls\s+(?:/|~)|"
+    r"ps\s+(?:aux|-ef|-a|-e)\b|"
+    r"df\s+-[a-zA-Z]+|free\s+-[a-zA-Z]+|du\s+-[a-zA-Z]+|uname\s+-[a-zA-Z]+|"
+    r"(?:cat|head|tail|sed|awk|tee|nano|vim|vi)\s+(?:-[a-zA-Z0-9]+\s+)*(?:/|~|\./|\$)|"
+    r"(?:tail|head)\s+-[fn]\s*\d*|"
+    r"grep\s+-[a-zA-Z]+\s+|"
+    r"git\s+(?:status|pull|push|fetch|clone|commit|checkout|reset|log|diff|branch)\b|"
+    r"(?:pip3?|uv)\s+(?:install|uninstall|freeze|list|sync)\b|"
+    r"(?:npm|pnpm|yarn|npx)\s+(?:install|ci|run|update|uninstall|exec)\b|"
+    r"(?:python3?|bash|sh|zsh)\s+(?:-[a-zA-Z]+\s+)*(?:/|~|\./|\S+\.(?:py|sh)\b)|"
+    r"(?:docker|docker-compose|podman)\s+(?:ps|logs|exec|run|up|down|restart|stop|start|pull|build|rm|rmi)\b|"
+    r"(?:curl|wget)\s+(?:-+[a-zA-Z]|https?://)|"
+    r"(?:ssh|scp|rsync)\s+|"
+    r"(?:ufw|iptables|netstat|lsof)\b|ss\s+-[a-zA-Z]+|"
+    r"tar\s+-[a-zA-Z]+|"
+    r"(?:doctor|watchdog|warm-wait|backup-restore|prune-media)\.sh\b)"
 )
 _SYS_TARGET_RE = re.compile(
-    r"(?:\b(?:apt(?:-get)?\s+(?:update|upgrade|full-upgrade|dist-upgrade|autoremove|install|remove|purge)|"
-    r"apt(?:-get)?|dpkg|sudo|systemctl|crontab|pip3?\s+install|npm\s+install|"
-    r"rm\s+-rf|telegram-bridge|bridge\s+config|config\.json)\b|"
-    r"(?:آپدیت|اپدیت|به‌روزرسانی|به\s+روزرسانی|بروزرسانی)\s+(?:پکیج|بسته|سیستم|سرور)|"
+    r"(?:\b(?:apt(?:-get)?|dpkg|sudo|systemctl|journalctl|crontab|pip3?\s+install|npm\s+install|"
+    r"docker|podman|ssh|scp|rsync|rm\s+-rf|terminal|shell|console|bash|cli|vps|vm|linux|"
+    r"server|container|systemd|telegram-bridge|bridge\s+config|config\.json|"
+    r"doctor\.sh|watchdog\.sh|warm-wait\.sh|backup-restore\.sh|telegram_bot\.py|"
+    r"environment\s+variable|env\s+var|hook\s+script)\b|"
+    r"(?:ترمینال|شل|خط\s+فرمان|کنسول|کامند|vps|وی\s*پی\s*اس|ماشین\s+مجازی|سرور|لینوکس|داکر|کانتینر)|"
+    r"(?:آپدیت|اپدیت|به\s*روزرسانی|بروزرسانی)\s+(?:پکیج|بسته|سیستم|سرور|پل|بریج)|"
     r"(?:پکیج|بسته)(?:\s*ها)?\s+(?:رو|را)?\s*(?:آپدیت|اپدیت|آپگرید|اپگرید|بروز|به\s+روز)|"
-    r"(?:دستور\s+سیستمی|کانفیگ\s+(?:پل|تلگرام|بریج)|هوک\s+(?:تلگرام|پل)|تلگرام\s*بریج))"
+    r"(?:دستور\s+سیستمی|کانفیگ\s+(?:پل|تلگرام|بریج)|هوک\s+(?:تلگرام|پل)|تلگرام\s*بریج|"
+    r"لاگ\s*(?:های\s*)?(?:سرور|سیستم|پل|بریج|هوک)|رم\s+سرور|دیسک\s+سرور|پروسس|متغیر\s+محیطی))"
 )
 _IMPERATIVE_ACTION_RE = re.compile(
-    r"(?:\b(?:run|execute|exec|install|upgrade|update|restart|modify|edit|disable|enable|delete|remove|apply|change)\b|"
-    r"(?:اجرا|بزن|انجام\s+بده|آپدیت|اپدیت|آپگرید|اپگرید|نصب|ریستارت|تغییر\s+بده|ویرایش|حذف|پاک|غیرفعال|فعال))"
+    r"(?:\b(?:run|execute|exec|install|upgrade|update|restart|start|stop|modify|edit|"
+    r"disable|enable|delete|remove|apply|change|check|show|read|tail|kill|deploy|pull|push|clone)\b|"
+    r"(?:اجرا|بزن|ران\s*کن|انجام\s+بده|آپدیت|اپدیت|آپگرید|اپگرید|بروز|به\s+روز|نصب|"
+    r"ریستارت|استارت|تغییر\s+بده|عوض\s+کن|ویرایش|حذف|پاک|غیرفعال|فعال|"
+    r"چک\s*کن|بررسی\s*کن|نشون\s*بده|ببین|بخون|بگیر|بکش|ببند|بساز))"
 )
 
 
 def _is_system_command_request(text):
-    """True only for high-confidence requests to execute OS/package/bridge changes."""
+    """True only for high-confidence requests to run VPS/VM terminal or bridge commands."""
     norm = _norm_intent_text(text)
-    if not norm or len(norm) > 500:
+    if not norm or len(norm) > 4000:
         return False
     if _INFO_QUESTION_RE.search(norm):
         return False
     if _DIRECT_SYS_CMD_RE.search(norm):
         return True
     return bool(_SYS_TARGET_RE.search(norm) and _IMPERATIVE_ACTION_RE.search(norm))
-
 
 def _mechanical_command(text, bot_id):
     m = re.fullmatch(r"/(ping|help|health|stop|status|memory)(?:@([A-Za-z0-9_]+))?",
@@ -157,6 +190,7 @@ def _write_stop_marker(base_dir, msg, now):
                 existing = json.load(_fh)
             if isinstance(existing, dict) and isinstance(
                     existing.get("stopped_at"), (int, float)) \
+                    and not isinstance(existing.get("stopped_at"), bool) \
                     and existing["stopped_at"] >= stopped_at:
                 return
         except (OSError, ValueError):

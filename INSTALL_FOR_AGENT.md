@@ -248,6 +248,18 @@ chmod 700 ~/hooks/scripts/telegram-bridge.sh
    minutes, and if Muse's platform itself suspends crons while the app is
    closed, an always-on external relay or official Muse inbound wake API is
    required.)*
+5. **Daily update-check timer/goal (recommended):** Create a **daily** scheduled
+   task/goal in **Muse's own scheduler** (once every 24 hours, e.g. 10:00 in the
+   user's configured timezone) that:
+   - Fetches the latest release (`releases/latest`) and `main` commit SHA from
+     `https://github.com/EryxV/TeleMuse` and compares against the locally
+     installed commit/version in `~/workspace/telegram-bridge`.
+   - Stays **silent** when no newer version or commit exists.
+   - Only when an update is available, notifies the user with the new version/SHA
+     and a **short summary of the changes** (from release notes, `CHANGELOG.fa.md`,
+     or commit messages), then asks for confirmation before updating.
+   - **Never** auto-pulls or auto-executes remote code without explicit user
+     approval inside the Muse app.
 
 ---
 

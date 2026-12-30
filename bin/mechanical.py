@@ -32,15 +32,16 @@ COMMANDS = ("ping", "help", "health", "stop", "status", "memory",
 EXPORT_COMMANDS = ("export_md", "export_file")
 
 HELP_TEXT = (
-    "🤖 **دستورهای فوری** (بدون بیدار کردن مدل)\n\n"
-    "/ping — زنده بودن پل و تأخیر رسیدن پیام\n"
-    "/status — وضعیت صف و گفتگو\n"
-    "/health — سلامت پل و تأخیر اخیر (مدل و مکانیکی جدا)\n"
-    "/memory — قانون‌های یادگرفته‌شده از تلگرام\n"
-    "/stop — توقف پاسخ در حال آماده‌سازی\n"
-    "/help — همین راهنما\n\n"
-    "برای هر کار دیگه‌ای فقط پیامت رو بنویس؛ اون‌ها رو خودم جواب می‌دم "
-    "و معمولاً چند ثانیه طول می‌کشه."
+    "🤖 **دستورهای فوری** (بدون مصرف توکن)\n\n"
+    "• /ping — تست زنده‌بودن پل و سرعت رسیدن پیام\n"
+    "• /status — وضعیت صف، گفتگو و پردازشگر گرم\n"
+    "• /health — گزارش کامل سلامت، واچ‌داگ و تأخیر\n"
+    "• /memory — قانون‌های یادگرفته‌شده از تلگرام\n"
+    "• /stop — توقف پاسخ در حال آماده‌سازی\n"
+    "• /help — همین راهنما\n\n"
+    "هر پیام معمولی را خودم جواب می‌دهم.\n"
+    "🔒 دستورهای ترمینال و سرور (VPS/VM) میوز از تلگرام اجرا نمی‌شوند؛ "
+    "آن‌ها را داخل **اپ میوز (چت اصلی)** انجام دهید."
 )
 
 
@@ -105,17 +106,45 @@ def queue_info(base_dir, now=None):
     counts["oldest_processing_age_s"] = oldest
     dl_path = os.path.join(base_dir, "queue", "dead_letter.jsonl")
     dl_count = 0
-    if os.path.isfile(dl_path):
+    dl_recent = 0
+    if os.path.isfile(dl_path) and not os.path.islink(dl_path):
         try:
             with open(dl_path, encoding="utf-8") as fh:
-                dl_count = sum(1 for ln in fh if ln.strip())
+                for ln in fh:
+                    ln = ln.strip()
+                    if not ln:
+                        continue
+                    dl_count += 1
+                    try:
+                        rec = json.loads(ln)
+                        ts = (rec.get("dead_lettered_at") or rec.get("ts")
+                              or rec.get("at") or rec.get("landed_at"))
+                        if isinstance(ts, (int, float)) \
+                                and not isinstance(ts, bool) \
+                                and now - ts <= 86400:
+                            dl_recent += 1
+                    except (ValueError, AttributeError):
+                        pass
         except OSError:
             dl_count = 0
+            dl_recent = 0
     counts["DEAD_LETTER"] = dl_count
+    counts["DEAD_LETTER_24H"] = dl_recent
     counts["paused"] = os.path.isfile(os.path.join(base_dir, "queue", "bridge.stop"))
+    counts["watchdog_age_s"] = None
+    wd_path = os.path.join(base_dir, "queue", "watchdog-state.json")
+    if os.path.isfile(wd_path) and not os.path.islink(wd_path):
+        try:
+            with open(wd_path, encoding="utf-8") as fh:
+                wd = json.load(fh)
+            w_ts = wd.get("checked_at") or wd.get("ts") or wd.get("last_check_at")
+            if isinstance(w_ts, (int, float)) and not isinstance(w_ts, bool) and w_ts > 0:
+                counts["watchdog_age_s"] = max(0, int(now - w_ts))
+        except (OSError, ValueError, AttributeError):
+            pass
     counts["warm_active"] = False
     warm_path = os.path.join(base_dir, "queue", "warm.json")
-    if os.path.isfile(warm_path):
+    if os.path.isfile(warm_path) and not os.path.islink(warm_path):
         try:
             with open(warm_path, encoding="utf-8") as fh:
                 hb = (json.load(fh) or {}).get("last_heartbeat")
@@ -127,14 +156,31 @@ def queue_info(base_dir, now=None):
     return counts
 
 
+def _scrub_secret_text(text):
+    """Redact credentials consistently with telegram_bot._redact."""
+    import re as _re
+    out = _re.sub(r"hsurr:[^\s/\"']+", "hsurr:[redacted]", str(text))
+    out = _re.sub(r"\b\d{5,}:[A-Za-z0-9_-]{30,}\b", "[redacted-token]", out)
+    out = _re.sub(r"/bot[^/\s]+/", "/bot[redacted]/", out)
+    out = _re.sub(r"(?i)(Bearer\s+)[A-Za-z0-9._~+/=-]{12,}", r"\1[redacted]", out)
+    out = _re.sub(
+        r"(?i)\b(token|api_?key|password|passwd|secret)(\s*[:=]\s*[\"']?)([^\s\"',;&]+)",
+        r"\1\2[redacted]",
+        out,
+    )
+    out = _re.sub(r"(https?://)[^/@\s:]+:[^/@\s]+@", r"\1[redacted]@", out)
+    return out
+
+
 def learned_memory_text(base_dir, memory_file=None):
     """Read-only view of ## Learned via Telegram with secret redaction."""
-    import re as _re
     sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import memory_bridge
     path = memory_file or os.path.join(os.path.expanduser("~"), "MEMORY.md")
     try:
-        with open(path, encoding="utf-8") as fh:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags)
+        with os.fdopen(fd, "r", encoding="utf-8") as fh:
             raw = fh.read()
     except OSError:
         return "🧠 هنوز حافظهٔ مشترکی پیدا نشد."
@@ -145,11 +191,10 @@ def learned_memory_text(base_dir, memory_file=None):
     items = [ln.strip() for ln in sec_body.splitlines() if ln.strip().startswith("- [")]
     if not items:
         return "🧠 هنوز هیچ قانونی از تلگرام ثبت نشده."
-    lines = [f"🧠 **قانون‌های یادگرفته‌شده از تلگرام** ({len(items)} مورد، جدیدترین‌ها):"]
+    lines = [f"🧠 **قانون‌های یادگرفته‌شده از تلگرام** ({len(items)} مورد):"]
     for ln in items[:15]:
-        safe = _re.sub(r"hsurr:[^\s/\"']+", "hsurr:[redacted]", ln)
-        safe = _re.sub(r"\b\d{5,}:[A-Za-z0-9_-]{30,}\b", "[redacted-token]", safe)
-        lines.append(safe[:280])
+        clean = ln[2:].strip() if ln.startswith("- ") else ln
+        lines.append(f"• {_scrub_secret_text(clean)[:280]}")
     if len(items) > 15:
         lines.append(f"… و {len(items) - 15} مورد قدیمی‌تر.")
     return "\n".join(lines)
@@ -206,6 +251,7 @@ def write_stop_marker(base_dir, chat_id, message_id, stopped_at, landed_at=None)
                 pass
             if isinstance(existing, dict) and isinstance(
                     existing.get("stopped_at"), (int, float)) \
+                    and not isinstance(existing.get("stopped_at"), bool) \
                     and existing["stopped_at"] >= stopped_at:
                 return existing
             fd, tmp = tempfile.mkstemp(dir=qdir, prefix=".stop-", suffix=".json")
@@ -226,19 +272,30 @@ def write_stop_marker(base_dir, chat_id, message_id, stopped_at, landed_at=None)
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
+def _fmt_duration_fa(secs):
+    s = max(0, int(round(secs)))
+    if s < 60:
+        return f"{s} ثانیه"
+    m, rem = divmod(s, 60)
+    if m < 60:
+        return f"{m} دقیقه و {rem} ثانیه" if rem and m < 5 else f"{m} دقیقه"
+    h, m_rem = divmod(m, 60)
+    return f"{h} ساعت و {m_rem} دقیقه" if m_rem else f"{h} ساعت"
+
+
 def _fmt_stats(label, group):
     if not group or not group.get("count"):
-        return f"• {label}: هنوز داده‌ای نیست"
+        return f"• {label}: هنوز داده‌ای ثبت نشده"
     e2e = group.get("e2e_s") or {}
     ack = group.get("ack_lag_s") or {}
-    parts = [f"• {label} (n={group['count']}): "
-             f"سرتاسری میانه {e2e.get('p50', '—')}s، p95 {e2e.get('p95', '—')}s"]
-    if ack:
-        parts.append(f"تأیید ری‌اکشن میانه {ack.get('p50', '—')}s")
+    parts = [f"• {label} ({group['count']} پیام): "
+             f"میانه {e2e.get('p50', '—')} ثانیه · صدک ۹۵: {e2e.get('p95', '—')} ثانیه"]
+    if ack and ack.get("p50") is not None:
+        parts.append(f"ری‌اکشن: {ack.get('p50')} ثانیه")
     last = group.get("last") or {}
     if last.get("reply_lag_s") is not None:
-        parts.append(f"آخرین زمان کار {last['reply_lag_s']}s")
-    return "، ".join(parts)
+        parts.append(f"آخرین پاسخ: {last['reply_lag_s']} ثانیه")
+    return " · ".join(parts)
 
 
 def build_text(command, base_dir, tg_date=None, now=None, runner=None,
@@ -247,49 +304,62 @@ def build_text(command, base_dir, tg_date=None, now=None, runner=None,
     run = runner or run_cmd
     counts = queue_info(base_dir, now)
     hb_age = heartbeat_age(base_dir, now)
-    hb = f"{hb_age} ثانیه پیش" if hb_age is not None else "نامشخص"
-    queue_line = (f"• صف: {counts['PENDING']} منتظر، "
-                  f"{counts['PROCESSING']} در حال پردازش، "
+    hb = f"{_fmt_duration_fa(hb_age)} پیش" if hb_age is not None else "نامشخص"
+    queue_line = (f"• صف: {counts['PENDING']} منتظر · "
+                  f"{counts['PROCESSING']} در حال پردازش · "
                   f"{counts['RETRY']} تلاش مجدد")
     if counts.get("oldest_processing_age_s") is not None:
-        queue_line += f" (قدیمی‌ترین پردازش: {counts['oldest_processing_age_s']}s)"
-    if counts.get("DEAD_LETTER"):
-        queue_line += f" | dead-letter: {counts['DEAD_LETTER']}"
+        queue_line += f" (قدیمی‌ترین: {_fmt_duration_fa(counts['oldest_processing_age_s'])})"
+    dl_total = counts.get("DEAD_LETTER") or 0
+    dl_recent = counts.get("DEAD_LETTER_24H") or 0
     if command == "help":
         return HELP_TEXT
     if command == "memory":
         return learned_memory_text(base_dir)
     if command == "stop":
-        return ("⏹ باشه، پاسخ در حال آماده‌سازی متوقف شد. "
-                "هر وقت خواستی ادامه بدیم فقط پیام بده.")
+        return ("⏹ پاسخ در حال آماده‌سازی متوقف شد.\n"
+                "هر وقت خواستی ادامه بدیم، دوباره پیام بده.")
     if command == "decline_system":
-        return ("🔒 درخواست‌های اجرای دستور سیستمی، آپدیت پکیج یا تغییر پل/کانفیگ "
-                "از طریق تلگرام انجام نمی‌شوند. لطفاً این مورد را مستقیم از "
-                "چت اصلی میوز اجرا یا تأیید کنید.")
+        return ("🔒 دستورهای مربوط به ترمینال و سرور (VPS/VM) میوز، اجرای کامند، "
+                "مدیریت فایل یا پکیج، و تغییر تنظیمات پل از طریق تلگرام اجرا نمی‌شوند.\n"
+                "لطفاً این کار را مستقیم از **اپ میوز (چت اصلی)** انجام یا تأیید کنید.")
     if command == "ping":
-        # No extra getMe round-trip and no fake 0s: tg_date has 1s
-        # resolution, so label the lag as approximate.
-        lag = (f"حدود {max(0, round(now - tg_date, 1))} ثانیه"
-               if tg_date else "نامشخص")
-        return (f"🏓 پنگ! پل زنده‌ست (بدون بیدار کردن مدل).\n"
-                f"• از ارسال پیامت تا رسیدنش به پل: {lag}\n"
-                f"• آخرین پول موفق: {hb}\n"
-                f"{queue_line}")
+        valid_tg = (isinstance(tg_date, (int, float))
+                    and not isinstance(tg_date, bool) and tg_date > 0)
+        lines = ["🏓 **پینگ! پل آنلاین است.**"]
+        if valid_tg:
+            lines.append(f"• زمان رسیدن پیام: حدود {max(0, round(now - tg_date, 1))} ثانیه")
+        lines.append(f"• آخرین بررسی تلگرام: {hb}")
+        active_q = counts["PENDING"] + counts["PROCESSING"] + counts["RETRY"]
+        if active_q > 0:
+            lines.append(queue_line)
+        if counts.get("paused"):
+            lines.append("• ⏸ پل موقتاً متوقف است.")
+        if dl_recent > 0:
+            lines.append(f"• هشدار: {dl_recent} پیام در ۲۴ ساعت اخیر ناموفق بوده (جزئیات در /health).")
+        return "\n".join(lines)
     if command == "status":
         sess = session_info(base_dir, chat_id) if chat_id else {}
-        lines = ["📋 **وضعیت** (فوری، بدون مدل)",
-                 f"• آخرین پول موفق: {hb}", queue_line]
+        lines = ["📋 **وضعیت پل**",
+                 f"• آخرین بررسی تلگرام: {hb}", queue_line]
+        if dl_total > 0:
+            extra = (f" ({dl_recent} مورد در ۲۴ ساعت اخیر)"
+                     if dl_recent > 0 else " (مربوط به گذشته)")
+            lines.append(f"• بایگانی ناموفق: {dl_total} مورد{extra}")
         if counts.get("paused"):
-            lines.append("• ⏸ پل موقتاً با `bridge.stop` متوقف شده.")
-        lines.append(f"• worker گرم: {'فعال' if counts.get('warm_active') else 'خاموش'}")
+            lines.append("• ⏸ پل موقتاً با `bridge.stop` متوقف است.")
+        lines.append(f"• پردازشگر گرم: {'فعال' if counts.get('warm_active') else 'غیرفعال'}")
         if sess:
-            lines.append(f"• گفتگو: {sess['turns']} نوبت اخیر، "
-                         f"نشست {sess['session_id']}")
+            sess_line = f"• گفتگو: {sess['turns']} پیام اخیر"
+            sid = sess.get("session_id")
+            if sid and sid != "—":
+                sess_line += f" · نشست `{sid}`"
+            lines.append(sess_line)
         rc, summary = run(
             [sys.executable, "-S", os.path.join(base_dir, "bin", "metrics.py"),
              "--metrics-file", os.path.join(base_dir, "queue", "metrics.jsonl"),
              "summary", "--window", "20"], timeout=10)
-        if isinstance(summary, dict):
+        if isinstance(summary, dict) and summary.get("model"):
             lines.append(_fmt_stats("پاسخ مدل", summary.get("model")))
         return "\n".join(lines)
     if command == "health":
@@ -297,18 +367,27 @@ def build_text(command, base_dir, tg_date=None, now=None, runner=None,
             [sys.executable, "-S", os.path.join(base_dir, "bin", "metrics.py"),
              "--metrics-file", os.path.join(base_dir, "queue", "metrics.jsonl"),
              "summary", "--window", "20"], timeout=10)
+        wd_age = counts.get("watchdog_age_s")
+        wd_label = (f"{_fmt_duration_fa(wd_age)} پیش"
+                    if wd_age is not None else "هنوز اجرا نشده")
         lines = ["🩺 **سلامت پل تلگرام**",
-                 f"• آخرین پول موفق: {hb}", queue_line,
-                 f"• worker گرم: {'فعال' if counts.get('warm_active') else 'خاموش'}",
-                 "• پل با حلقه پول پیوسته (lease نه‌دقیقه‌ای) همواره فعاله و "
-                 "واچ‌داگ هر ۲ دقیقه فقط شبکه ایمنی خواب VM ـه؛ پیام گم نمی‌شه."]
+                 f"• آخرین بررسی تلگرام: {hb}",
+                 f"• آخرین بررسی واچ‌داگ: {wd_label}",
+                 queue_line]
+        if dl_total > 0:
+            extra = (f" ({dl_recent} مورد در ۲۴ ساعت اخیر)"
+                     if dl_recent > 0 else " (همه قدیمی — خطای جدیدی نیست)")
+            lines.append(f"• بایگانی ناموفق: {dl_total} مورد{extra}")
+        lines.append(f"• پردازشگر گرم: {'فعال' if counts.get('warm_active') else 'غیرفعال'}")
+        lines.append("• حلقهٔ پیوسته (lease نه‌دقیقه‌ای) فعال است و واچ‌داگ هر ۲ دقیقه "
+                     "فقط برای بیدار کردن VM خوابیده اجرا می‌شود.")
         if counts.get("paused"):
-            lines.append("• ⏸ هشدار: `queue/bridge.stop` فعال است.")
+            lines.append("• ⏸ هشدار: پل با `queue/bridge.stop` متوقف است.")
         if isinstance(summary, dict) and summary.get("count"):
             lines.append(_fmt_stats("مدل", summary.get("model")))
-            lines.append(_fmt_stats("مکانیکی", summary.get("mechanical")))
+            lines.append(_fmt_stats("دستورهای فوری", summary.get("mechanical")))
         else:
-            lines.append("• هنوز معیار تأخیری ثبت نشده.")
+            lines.append("• هنوز آمار تأخیری ثبت نشده.")
         return "\n".join(lines)
     return HELP_TEXT
 
