@@ -4,7 +4,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/EryxV/TeleMuse/actions/workflows/ci.yml/badge.svg)](https://github.com/EryxV/TeleMuse/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/EryxV/TeleMuse)](https://github.com/EryxV/TeleMuse/releases/tag/v1.3.0)
+[![Release](https://img.shields.io/github/v/release/EryxV/TeleMuse)](https://github.com/EryxV/TeleMuse/releases/tag/v1.4.0)
 [![Security: DM-only](https://img.shields.io/badge/access-owner%20DM--only-2ea44f.svg)](#مدل-امنیتی)
 
 [English Docs](README.md) · [راهنمای نصب ایجینت](INSTALL_FOR_AGENT.md) · [دستورهای رسانه](MEDIA_RECIPES.md) · [مشخصات کانکتور](custom-connectors/custom.telegram-bot/CONNECTOR.md)
@@ -12,7 +12,7 @@
 TeleMuse بات خصوصی تلگرام شما را داخل VM میوز و فقط از طریق Hook رسمی میوز و Bot API رسمی تلگرام متصل می‌کند؛ بدون سرور خارجی، بدون VPS، بدون بلوتوث و بدون پروتکل غیررسمی.
 
 > [!IMPORTANT]
-> TeleMuse به‌صورت پیش‌فرض **تک‌مالک، DM-only و fail-closed** است. گروه‌ها کاملاً مسدودند تا زمانی که مالک صریحاً داخل گروه `/install` بزند؛ آن‌وقت **حالت فقط گفتگو و کاملاً ایزوله** فعال می‌شود (بدون فایل، بدون دکمه، بدون `MEMORY.md`، بدون دستورهای سیستمی/DM).
+> TeleMuse به‌صورت پیش‌فرض **تک‌مالک، DM-only و fail-closed** است. گروه‌ها کاملاً مسدودند تا زمانی که مالک صریحاً داخل گروه `/install` بزند؛ آن‌وقت **حالت گروه با دسترسی به اینترنت/ابزارهای ایمن فقط‌خواندنی و حافظهٔ مشترک کنترل‌شده** فعال می‌شود (بدون دکمه، فایل، رسانه، ری‌اکشن و دستورهای ترمینال/VPS/DM؛ *نوشتن* در حافظه فقط برای پیام مستقیم و تأییدشدهٔ `owner_id` عددی مجاز است؛ پیام‌های غیرمالک حافظهٔ پاک‌سازی‌شده از اسرار را با سیاست بدون‌لیک و بدون تاریخچهٔ DM و `owner_id` دریافت می‌کنند).
 
 ## ویژگی‌های کلیدی
 

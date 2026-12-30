@@ -4,7 +4,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/EryxV/TeleMuse/actions/workflows/ci.yml/badge.svg)](https://github.com/EryxV/TeleMuse/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/EryxV/TeleMuse)](https://github.com/EryxV/TeleMuse/releases/tag/v1.3.0)
+[![Release](https://img.shields.io/github/v/release/EryxV/TeleMuse)](https://github.com/EryxV/TeleMuse/releases/tag/v1.4.0)
 [![Security: DM-only](https://img.shields.io/badge/access-owner%20DM--only-2ea44f.svg)](#security-model)
 
 [مستندات فارسی (Persian)](README.fa.md) · [Agent Install Guide](INSTALL_FOR_AGENT.md) · [Media Recipes](MEDIA_RECIPES.md) · [Connector Spec](custom-connectors/custom.telegram-bot/CONNECTOR.md)
@@ -12,7 +12,7 @@
 TeleMuse connects your private Telegram bot to your Muse agent inside the Muse VM using Muse's official Hook mechanism and Telegram's official Bot API. No external server, no VPS, no Bluetooth pairing, and no unofficial protocol.
 
 > [!IMPORTANT]
-> TeleMuse is **single-owner and fail-closed by default (private DM-only)**. Groups stay completely blocked until the owner explicitly runs `/install` inside a group, which enables **strictly isolated, chat-only mode** (no files, no buttons, no `MEMORY.md`, no terminal/DM commands).
+> TeleMuse is **single-owner and fail-closed by default (private DM-only)**. Groups stay completely blocked until the owner explicitly runs `/install` inside a group, which enables **chat-only Telegram transport with safe internet/read-only tools and scoped shared memory** (no buttons, files, media, reactions, or terminal/VPS/DM commands; memory *writes* remain strictly locked to verified direct numeric `owner_id` messages; non-owner wakes receive secret-scrubbed `shared_memory` under a strict no-leak policy without raw owner DM history or `owner_id`).
 
 ## Key Features
 

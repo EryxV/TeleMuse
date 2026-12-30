@@ -405,7 +405,7 @@ def main():
                     if isinstance(origin, dict):
                         cleaned_origin = {}
                         for k in ("forwarded", "forward_origin", "via_bot",
-                                  "quote_text", "document", "text_links"):
+                                  "sender_chat_id", "quote_text", "document", "text_links"):
                             if k not in origin:
                                 continue
                             v = origin[k]

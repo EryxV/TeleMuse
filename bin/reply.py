@@ -162,6 +162,52 @@ def clear_stop_marker(base_dir, expected=None):
         return False
 
 
+def _load_pending_group_meta_map(base_dir, chat_id):
+    """Load authoritative sender/origin metadata map from queue/pending.json once per reply."""
+    p_path = os.path.join(base_dir, "queue", "pending.json")
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import memory_bridge
+        batches = memory_bridge._read_json_nofollow(p_path)
+    except (ImportError, OSError, ValueError):
+        return {}
+    if not isinstance(batches, list):
+        return {}
+    out = {}
+    for b in batches:
+        if not isinstance(b, dict) or b.get("chat_id") != chat_id:
+            continue
+        for m in b.get("messages") or []:
+            mid = m.get("message_id") if isinstance(m, dict) else None
+            if (
+                not isinstance(m, dict)
+                or m.get("chat_id") != chat_id
+                or isinstance(mid, bool)
+                or not isinstance(mid, int)
+            ):
+                continue
+            origin = {}
+            if m.get("is_forwarded"):
+                origin["forwarded"] = True
+            if m.get("via_bot_username"):
+                origin["via_bot"] = str(m["via_bot_username"])[:120]
+            if m.get("sender_chat_id") is not None:
+                origin["sender_chat_id"] = m["sender_chat_id"]
+            out[mid] = {
+                "from_id": m.get("from_id"),
+                "from_first_name": m.get("from_first_name"),
+                "origin": origin or None,
+            }
+    return out
+
+
+def _lookup_pending_group_meta(base_dir, chat_id, message_id):
+    """Authoritative sender/origin metadata from queue/pending.json for a group message."""
+    if not isinstance(message_id, int) or isinstance(message_id, bool):
+        return None
+    return _load_pending_group_meta_map(base_dir, chat_id).get(message_id)
+
+
 def _record_turn(base_dir, chat_id, message_id, role, text, reply_mid=None,
                  origin=None, from_id=None, from_first_name=None, run=None):
     run = run or run_cmd
@@ -525,12 +571,28 @@ def do_reply(args, base_dir=BASE_DIR, runner=None):
     # (production CLI), run independent state/metrics/ack updates in
     # parallel so the worker returns right after the Telegram send.
     def _do_records():
+        group_meta_map = _load_pending_group_meta_map(base_dir, chat_id) if is_group else {}
         for it in items:
             if it.get("user_text"):
+                rec_fid = it.get("from_id")
+                rec_fname = it.get("from_first_name")
+                rec_origin = it.get("origin")
+                if is_group:
+                    # Use authoritative sender/origin from pending.json so group
+                    # owner attribution can never be omitted or spoofed.
+                    meta = group_meta_map.get(it["message_id"])
+                    if meta is not None:
+                        rec_fid = meta["from_id"]
+                        if not rec_fname and meta.get("from_first_name"):
+                            rec_fname = meta["from_first_name"]
+                        if meta.get("origin"):
+                            merged = dict(rec_origin) if isinstance(rec_origin, dict) else {}
+                            merged.update(meta["origin"])
+                            rec_origin = merged
                 _record_turn(base_dir, chat_id, it["message_id"], "user",
-                             str(it["user_text"]), origin=it.get("origin"),
-                             from_id=it.get("from_id"),
-                             from_first_name=it.get("from_first_name"),
+                             str(it["user_text"]), origin=rec_origin,
+                             from_id=rec_fid,
+                             from_first_name=rec_fname,
                              run=run)
         _record_turn(base_dir, chat_id, args.message_id, "assistant", args.text,
                      reply_mid=message_ids[0] if message_ids else None, run=run)

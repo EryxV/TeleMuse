@@ -55,7 +55,7 @@ prev_rec=0
 prev_gap=0
 if [[ -s "$STATE_FILE" ]]; then
   IFS=$'\t' read -r prev prev_rec prev_gap < <(jq -r '[
-    (.status // "ok"),
+    (if (.status // "") != "" then .status else "ok" end),
     (if (.recovery_count|type)=="number" then .recovery_count else 0 end),
     (if (.last_gap_s|type)=="number" then .last_gap_s else 0 end)
   ] | @tsv' "$STATE_FILE" 2>/dev/null || printf 'ok\t0\t0\n')

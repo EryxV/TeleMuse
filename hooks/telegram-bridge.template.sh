@@ -50,17 +50,25 @@ RECLAIM_SECS=300
 
 if [[ -s "$CONFIG_FILE" ]]; then
   # One jq pass for all config values (was 11 jq spawns per poll cycle).
+  # Use "-" sentinels so Bash IFS=$'\t' never collapses consecutive empty tabs.
   IFS=$'\t' read -r cfg_bot ACK_REACTIONS TYPING_KEEPER_ENABLED cfg_typing_max cfg_watch OWNER_ID cfg_tz cfg_debounce cfg_reclaim < <(jq -r '[
-    (.bot_username // ""),
+    (if (.bot_username // "") != "" then .bot_username else "-" end),
     (if .features.ack_reactions == false then "false" else "true" end),
     (if .companions.typing_keeper_enabled == false then "false" else "true" end),
-    (if (.companions.typing_max_secs|type)=="number" then .companions.typing_max_secs else "" end),
-    (if (.companions.watch_window_secs|type)=="number" then .companions.watch_window_secs else "" end),
-    (if (.security.owner_id|type)=="number" and .security.owner_id > 0 then .security.owner_id else "" end),
-    (.timezone // ""),
-    (if (.companions.inbound_debounce_secs|type)=="number" then .companions.inbound_debounce_secs else "" end),
-    (if (.companions.reclaim_secs|type)=="number" then .companions.reclaim_secs else "" end)
+    (if (.companions.typing_max_secs|type)=="number" then .companions.typing_max_secs else "-" end),
+    (if (.companions.watch_window_secs|type)=="number" then .companions.watch_window_secs else "-" end),
+    (if (.security.owner_id|type)=="number" and .security.owner_id > 0 then .security.owner_id else "-" end),
+    (if (.timezone // "") != "" then .timezone else "-" end),
+    (if (.companions.inbound_debounce_secs|type)=="number" then .companions.inbound_debounce_secs else "-" end),
+    (if (.companions.reclaim_secs|type)=="number" then .companions.reclaim_secs else "-" end)
   ] | @tsv' "$CONFIG_FILE" 2>/dev/null || true)
+  [[ "${cfg_bot:-}" == "-" ]] && cfg_bot=""
+  [[ "${cfg_typing_max:-}" == "-" ]] && cfg_typing_max=""
+  [[ "${cfg_watch:-}" == "-" ]] && cfg_watch=""
+  [[ "${OWNER_ID:-}" == "-" ]] && OWNER_ID=""
+  [[ "${cfg_tz:-}" == "-" ]] && cfg_tz=""
+  [[ "${cfg_debounce:-}" == "-" ]] && cfg_debounce=""
+  [[ "${cfg_reclaim:-}" == "-" ]] && cfg_reclaim=""
   [[ -n "${cfg_bot:-}" ]] && BOT_USERNAME="${cfg_bot#@}"
   [[ "${cfg_typing_max:-}" =~ ^[0-9]+$ ]] && TYPING_MAX_SECS="$cfg_typing_max"
   if [[ "${cfg_watch:-}" =~ ^[0-9]+$ ]] && (( cfg_watch >= 1 && cfg_watch <= 30 )); then WATCH_WINDOW_SECS="$cfg_watch"; fi
@@ -588,13 +596,24 @@ if [[ "$(printf '%s' "$new_messages" | jq -r 'length')" != "0" || "$(printf '%s'
   trap 'rm -f "${_msgs_file:-}" "${_cbs_file:-}" "${_wake_file:-}"' EXIT
   printf '%s' "$new_messages" > "$_msgs_file"
   printf '%s' "$new_callbacks" > "$_cbs_file"
-  new_batches="$(jq -cn --arg base "$base_id" --argjson ts "$now_s" \
+  new_batches="$(jq -cn --arg base "$base_id" --argjson ts "$now_s" --argjson owner_id "$OWNER_ID" \
     --slurpfile msgs "$_msgs_file" --slurpfile cbs "$_cbs_file" '
     ($msgs[0]) as $msgs | ($cbs[0]) as $cbs |
     # Keep live bursts and albums together, but split catch-up messages
     # separated by >60s in tg_date (e.g. after VM sleep) into distinct
     # batches so one stalled message can never dead-letter unrelated peers.
+    # Also isolate verified owner group messages from non-owner group messages
+    # so shared_memory can never share a wake payload with a stranger.
     def msg_ts: if (.tg_date|type)=="number" then .tg_date else $ts end;
+    def is_verified_owner:
+      ((.from_id == $owner_id)
+       and ((.from_is_bot // false) | not)
+       and ((.is_edited // false) | not)
+       and ((.is_forwarded // false) | not)
+       and ((.via_bot_username // "") == "")
+       and (.sender_chat_id == null));
+    def trust_zone:
+      if ((.chat_id // 0) < 0) then (if is_verified_owner then "owner" else "guest" end) else "dm" end;
     def split_msg_groups($list):
       ($list | sort_by([msg_ts, (.message_id // 0)])) as $sorted |
       reduce $sorted[] as $m ([];
@@ -609,12 +628,12 @@ if [[ "$(printf '%s' "$new_messages" | jq -r 'length')" != "0" || "$(printf '%s'
         end
       );
     (
-      ($msgs | map({chat_id, message_thread_id})) +
-      ($cbs  | map({chat_id, message_thread_id}))
-    ) | unique_by([.chat_id, .message_thread_id]) |
+      ($msgs | map({chat_id, message_thread_id, tz: trust_zone})) +
+      ($cbs  | map({chat_id, message_thread_id, tz: "dm"}))
+    ) | unique_by([.chat_id, .message_thread_id, .tz]) |
     [ .[] as $k |
-      ([$msgs[] | select(.chat_id == $k.chat_id and .message_thread_id == $k.message_thread_id)]) as $km |
-      ([$cbs[]  | select(.chat_id == $k.chat_id and .message_thread_id == $k.message_thread_id)]) as $kc |
+      ([$msgs[] | select(.chat_id == $k.chat_id and .message_thread_id == $k.message_thread_id and trust_zone == $k.tz)]) as $km |
+      ([$cbs[]  | select(.chat_id == $k.chat_id and .message_thread_id == $k.message_thread_id and $k.tz == "dm")]) as $kc |
       (if ($km | length) > 0 then split_msg_groups($km) else [[]] end) as $mgroups |
       $mgroups | to_entries[] | {
         chat_id: $k.chat_id,
@@ -764,25 +783,37 @@ fi
 wake_messages="$(printf '%s' "$to_wake" | jq -c '[.[].messages[]]')"
 wake_callbacks="$(printf '%s' "$to_wake" | jq -c '[.[].callbacks[]]')"
 wake_batch_ids="$(printf '%s' "$to_wake" | jq -c '[.[].batch_id]')"
-allowlist="$(jq -cn --argjson oid "$OWNER_ID" '[$oid]')"
+wake_batch_ids_csv="$(printf '%s' "$to_wake" | jq -r '[.[].batch_id] | join(",")')"
 _wake_file="$(mktemp "$QUEUE_DIR/.wake.XXXXXX")"
 trap 'rm -f "${_msgs_file:-}" "${_cbs_file:-}" "${_wake_file:-}"' EXIT
 printf '%s' "$to_wake" > "$_wake_file"
-batch_context="$(python3 -S "$HOME/workspace/telegram-bridge/bin/batch_context.py" --chat-id "$WAKE_CHAT_ID" --limit 8 2>/dev/null || printf '{}')"
+batch_context="$(python3 -S "$HOME/workspace/telegram-bridge/bin/batch_context.py" --chat-id "$WAKE_CHAT_ID" --batch-ids "$wake_batch_ids_csv" --limit 8 2>/dev/null || printf '{}')"
 [[ -n "$batch_context" ]] || batch_context='{}'
 payload="$(jq -cn --slurpfile batches "$_wake_file" \
-  --argjson allowlist "$allowlist" \
+  --argjson owner_id "$OWNER_ID" \
   --argjson batch_context "$batch_context" \
-  'def compact_msg:
+  'def is_verified_owner:
+     ((.from_id == $owner_id)
+      and ((.from_is_bot // false) | not)
+      and ((.is_edited // false) | not)
+      and ((.is_forwarded // false) | not)
+      and ((.via_bot_username // "") == "")
+      and (.sender_chat_id == null));
+   def compact_msg:
+     . + (if ((.chat_id // 0) < 0) then {is_owner: is_verified_owner} else {} end) |
      with_entries(select(
-       (.key | IN("message_id","chat_id","from_id","text","media_kind","tg_date","is_forwarded","is_album","landed_at"))
+       (.key | IN("message_id","chat_id","from_id","text","media_kind","tg_date","is_forwarded","is_album","landed_at","is_owner","reply_to_bot"))
        or (.value != null and .value != "" and .value != [] and .value != {} and .value != false)
      ));
    ($batches[0] | map(. + {messages: (.messages | sort_by(.message_id // 0) | map(compact_msg))})) as $cb |
    ([$cb[].messages[]] | sort_by(.message_id // 0)) as $all_msgs |
    ($all_msgs | map(.message_id) | map(select(type == "number")) | unique | sort) as $pending_mids |
+   (($cb[0].chat_id // 0) < 0) as $is_grp |
+   (if $is_grp then ($batch_context.owner_present == true) else true end) as $owner_present |
+   (if $is_grp then ($batch_context.owner_message_ids // []) else $pending_mids end) as $owner_mids |
+   (if $is_grp and ($owner_present | not) then [] else [$owner_id] end) as $eff_allowlist |
    (if ([$all_msgs[] | select((.is_album // false) | not)] | length) >= 2 then "multi" else "single" end) as $reply_hint |
-   {chat_id: ($cb[0].chat_id // null), is_group: (($cb[0].chat_id // 0) < 0), batches: $cb, messages: $all_msgs, pending_message_ids: $pending_mids, reply_mode_hint: $reply_hint, callbacks: [$cb[].callbacks[]], allowlist: $allowlist, batch_ids: [$cb[].batch_id], batch_context: $batch_context, media_groups: ([$all_msgs[] | select((.media_group_id // "") != "")] | sort_by(.media_group_id) | group_by(.media_group_id) | map({media_group_id: .[0].media_group_id, message_ids: map(.message_id), count: length, caption: ([.[].caption // ""] | map(select(length > 0)) | first // "")}))}')"
+   {chat_id: ($cb[0].chat_id // null), is_group: $is_grp, owner_present: $owner_present, owner_message_ids: $owner_mids, batches: $cb, messages: $all_msgs, pending_message_ids: $pending_mids, reply_mode_hint: $reply_hint, callbacks: [$cb[].callbacks[]], allowlist: $eff_allowlist, batch_ids: [$cb[].batch_id], batch_context: $batch_context, media_groups: ([$all_msgs[] | select((.media_group_id // "") != "")] | sort_by(.media_group_id) | group_by(.media_group_id) | map({media_group_id: .[0].media_group_id, message_ids: map(.message_id), count: length, caption: ([.[].caption // ""] | map(select(length > 0)) | first // "")}))}')"
 rm -f "$_wake_file"
 log "messages_received" "$(jq -cn --argjson msgs "$wake_messages" --argjson cbs "$wake_callbacks" \
   '{count: ($msgs | length), callbacks: ($cbs | length), media_kinds: [$msgs[].media_kind // "text"]}')"

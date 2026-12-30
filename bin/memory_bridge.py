@@ -60,14 +60,15 @@ SECTION_MAX_ENTRIES = 50
 _SECRET_RE = re.compile(
     r"(hsurr:[^\s/\"']+|"
     r"\d{6,}:[A-Za-z0-9_-]{30,}|"
-    r"\b(?:sk-[A-Za-z0-9_-]{16,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
+    r"\b(?:sk-[A-Za-z0-9_-]{16,}|sk_(?:live|test)_[A-Za-z0-9]{16,}|"
+    r"ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|"
     r"glpat-[A-Za-z0-9_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|"
     r"AIza[A-Za-z0-9_-]{20,}|AKIA[0-9A-Z]{16})\b|"
     r"(?:Bearer|Basic)\s+[A-Za-z0-9._+/=-]{16,}|"
     r"https?://[^/\s:@]+:[^/\s@]+@|"
     r"password|passwd|api[_-]?key|secret|token\s*[:=]|"
     r"رمز\s*[:=]|پسورد|"
-    r"BEGIN [A-Z ]*PRIVATE KEY)", re.IGNORECASE)
+    r"BEGIN [A-Z0-9 ]*PRIVATE KEY)", re.IGNORECASE)
 _CTRL_AND_BIDI_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
 _FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
 _H2_RE = re.compile(r"^##[ \t]+")
@@ -370,7 +371,31 @@ def _read_optional_nofollow(path):
         return "", 0
 
 
-def digest(memory_file=None, cap=DIGEST_CAP, base_dir=BASE_DIR):
+_PEM_BEGIN_RE = re.compile(r"BEGIN [A-Z0-9 ]*PRIVATE KEY", re.IGNORECASE)
+_PEM_END_RE = re.compile(r"END [A-Z0-9 ]*PRIVATE KEY", re.IGNORECASE)
+
+
+def scrub_secret_lines(text):
+    """Drop secret-shaped lines and entire PEM private-key blocks (fail-closed if unclosed)."""
+    if not text:
+        return ""
+    kept = []
+    in_pem = False
+    for line in str(text).splitlines():
+        if _PEM_BEGIN_RE.search(line):
+            in_pem = True
+            continue
+        if in_pem:
+            if _PEM_END_RE.search(line):
+                in_pem = False
+            continue
+        if _SECRET_RE.search(line):
+            continue
+        kept.append(line)
+    return "\n".join(kept).strip()
+
+
+def digest(memory_file=None, cap=DIGEST_CAP, base_dir=BASE_DIR, scrub_secrets=False):
     path = memory_file or os.path.join(HOME, "MEMORY.md")
     text, mtime = _read_optional_nofollow(path)
     sc_policy_text, sc_policy_mt = ("", 0)
@@ -423,6 +448,11 @@ def digest(memory_file=None, cap=DIGEST_CAP, base_dir=BASE_DIR):
             if merged:
                 text = (text.rstrip("\n") + f"\n\n{SECTION}\n" + "\n".join(merged) + "\n").lstrip("\n")
                 used_sidecar = True
+
+    if scrub_secrets:
+        text = scrub_secret_lines(text)
+        if not text:
+            return {}
 
     cap = max(256, int(cap))
     truncated = len(text) > cap
@@ -495,35 +525,63 @@ def _read_json_nofollow(path, max_bytes=4 * 1024 * 1024):
         return None
 
 
-def _owner_message_text(base_dir, oid, message_id):
-    """Verbatim text of an owner DM non-forwarded message, else None."""
+def _owner_message_text(base_dir, oid, message_id, chat_id=None):
+    """Verbatim text of a verified direct owner message in DM or installed group, else None."""
+    target_cid = oid if chat_id is None else chat_id
+    if isinstance(target_cid, bool) or not isinstance(target_cid, int):
+        return None
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import groups as _groups
+    is_owner_dm = (target_cid == oid)
+    is_group = (not is_owner_dm and _groups.is_installed_group(base_dir, target_cid))
+    if not is_owner_dm and not is_group:
+        return None
+
     batches = _read_json_nofollow(os.path.join(base_dir, "queue", "pending.json"))
     for b in batches if isinstance(batches, list) else []:
         if not isinstance(b, dict):
             continue
         for m in b.get("messages") or []:
-            if isinstance(m, dict) \
-                    and not isinstance(m.get("message_id"), bool) \
-                    and not isinstance(m.get("chat_id"), bool) \
-                    and not isinstance(m.get("from_id"), bool) \
-                    and m.get("message_id") == message_id \
-                    and m.get("chat_id") == oid and m.get("from_id") == oid \
-                    and m.get("chat_type") in (None, "private") \
-                    and not m.get("from_is_bot") \
-                    and not m.get("is_edited") \
-                    and not m.get("is_forwarded") \
-                    and not m.get("via_bot_username"):
-                return str(m.get("text") or m.get("caption") or "")
-    state = _read_json_nofollow(os.path.join(base_dir, "state", f"{oid}.json"))
+            if not isinstance(m, dict):
+                continue
+            if (
+                isinstance(m.get("message_id"), bool)
+                or isinstance(m.get("chat_id"), bool)
+                or m.get("message_id") != message_id
+                or m.get("chat_id") != target_cid
+            ):
+                continue
+            allowed_types = (None, "private") if is_owner_dm else ("group", "supergroup")
+            if m.get("chat_type") not in allowed_types:
+                continue
+            if not _groups.is_verified_owner_msg(m, oid):
+                return None
+            return str(m.get("text") or m.get("caption") or "")
+
+    state = _read_json_nofollow(os.path.join(base_dir, "state", f"{target_cid}.json"))
     turns = state.get("recent_turns") if isinstance(state, dict) else []
     for t in turns if isinstance(turns, list) else []:
-        if isinstance(t, dict) and t.get("role") == "user" \
-                and not isinstance(t.get("message_id"), bool) \
-                and t.get("message_id") == message_id:
-            origin = t.get("origin") or {}
-            if origin.get("forwarded") or origin.get("via_bot"):
+        if not isinstance(t, dict) or t.get("role") != "user":
+            continue
+        t_mid = t.get("message_id")
+        t_smid = t.get("source_message_id")
+        mid_match = (
+            (not isinstance(t_mid, bool) and t_mid == message_id)
+            or (not isinstance(t_smid, bool) and t_smid == message_id)
+        )
+        if not mid_match:
+            continue
+        if is_group:
+            if not _groups.is_verified_owner_turn(t, oid):
                 return None
-            return str(t.get("text") or "")
+        else:
+            t_fid = t.get("from_id")
+            if t_fid is not None and (isinstance(t_fid, bool) or t_fid != oid):
+                return None
+            origin = t.get("origin") or {}
+            if isinstance(origin, dict) and (origin.get("forwarded") or origin.get("via_bot")):
+                return None
+        return str(t.get("text") or "")
     return None
 
 
@@ -533,8 +591,15 @@ def _normalize(s):
 
 def remember(payload, base_dir=BASE_DIR, memory_file=None, today=None):
     oid = owner_id(base_dir)
-    if oid is None or isinstance(payload.get("chat_id"), bool) or payload.get("chat_id") != oid:
-        return 2, {"ok": False, "error": "DM-only fail-closed"}
+    cid = payload.get("chat_id")
+    if oid is None or isinstance(cid, bool) or not isinstance(cid, int):
+        return 2, {"ok": False, "error": "unauthorized chat (owner DM or installed group only)"}
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import groups as _groups
+    is_owner_dm = (cid == oid)
+    is_group = (not is_owner_dm and _groups.is_installed_group(base_dir, cid))
+    if not is_owner_dm and not is_group:
+        return 2, {"ok": False, "error": "unauthorized chat (owner DM or installed group only)"}
     quote = _sanitize_inline(payload.get("quote"))
     note = _sanitize_inline(payload.get("note"))
     mid = payload.get("message_id")
@@ -543,11 +608,11 @@ def remember(payload, base_dir=BASE_DIR, memory_file=None, today=None):
         return 2, {"ok": False, "error": "quote/note/message_id invalid"}
     if _SECRET_RE.search(note) or _SECRET_RE.search(quote):
         return 2, {"ok": False, "error": "secret-shaped content refused"}
-    text = _owner_message_text(base_dir, oid, mid)
+    text = _owner_message_text(base_dir, oid, mid, chat_id=cid)
     if text is None or _normalize(quote) not in _normalize(_sanitize_inline(text)):
         return 2, {"ok": False,
-                   "error": "quote not found verbatim in owner message "
-                            "(forwarded/via-bot/unknown never becomes memory)"}
+                   "error": "quote not found verbatim in verified owner message "
+                            "(non-owner/forwarded/via-bot/anon/edited/unknown never becomes memory)"}
     path = memory_file or os.path.join(HOME, "MEMORY.md")
     if os.path.islink(path):
         return 2, {"ok": False, "error": "memory file symlink refused"}

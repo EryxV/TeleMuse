@@ -28,14 +28,20 @@ done
 DEBOUNCE_SECS=0
 RECLAIM_SECS=300
 if [[ -s "$CONFIG_FILE" ]]; then
+  # Use "-" sentinels so Bash IFS=$'\t' never collapses consecutive empty tabs.
   IFS=$'\t' read -r cfg_enabled cfg_idle cfg_total cfg_owner cfg_debounce cfg_reclaim < <(jq -r '[
     (if .companions.warm_enabled == false then "false" else "true" end),
-    (if (.companions.warm_idle_secs|type)=="number" then .companions.warm_idle_secs else "" end),
-    (if (.companions.warm_total_secs|type)=="number" then .companions.warm_total_secs else "" end),
-    (if (.security.owner_id|type)=="number" and .security.owner_id > 0 then .security.owner_id else "" end),
-    (if (.companions.inbound_debounce_secs|type)=="number" then .companions.inbound_debounce_secs else "" end),
-    (if (.companions.reclaim_secs|type)=="number" then .companions.reclaim_secs else "" end)
-  ] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'true\t\t\t\t\t\n')
+    (if (.companions.warm_idle_secs|type)=="number" then .companions.warm_idle_secs else "-" end),
+    (if (.companions.warm_total_secs|type)=="number" then .companions.warm_total_secs else "-" end),
+    (if (.security.owner_id|type)=="number" and .security.owner_id > 0 then .security.owner_id else "-" end),
+    (if (.companions.inbound_debounce_secs|type)=="number" then .companions.inbound_debounce_secs else "-" end),
+    (if (.companions.reclaim_secs|type)=="number" then .companions.reclaim_secs else "-" end)
+  ] | @tsv' "$CONFIG_FILE" 2>/dev/null || printf 'true\t-\t-\t-\t-\t-\n')
+  [[ "$cfg_idle" == "-" ]] && cfg_idle=""
+  [[ "$cfg_total" == "-" ]] && cfg_total=""
+  [[ "$cfg_owner" == "-" ]] && cfg_owner=""
+  [[ "$cfg_debounce" == "-" ]] && cfg_debounce=""
+  [[ "$cfg_reclaim" == "-" ]] && cfg_reclaim=""
   if [[ "$cfg_enabled" == "false" ]]; then
     exit 4
   fi
@@ -121,19 +127,59 @@ while true; do
     last_hb="$now_s"
   fi
   if claimed="$(claim_queued "$now_s")"; then
-    remove_marker_if_mine
-    # Warm claim ack: contextual reaction+typing (same as hook).
+    # Warm claim ack + strict cross-trust isolation: never hand a non-owner
+    # group batch to a warm worker that may already hold owner shared_memory
+    # in its context window; release it immediately for a fresh isolated wake.
     _warm_ids="$(printf '%s' "$claimed" | jq -r '[.[].batch_id] | join(",")' 2>/dev/null || true)"
     _warm_owner="$(printf '%s' "$claimed" | jq -r '.[0].chat_id // ""' 2>/dev/null || true)"
+    _warm_owner_cfg="${cfg_owner:-0}"
+    [[ "$_warm_owner_cfg" =~ ^[0-9]+$ ]] || _warm_owner_cfg=0
+    _warm_is_guest_grp="$(printf '%s' "$claimed" | jq -r --argjson oid "$_warm_owner_cfg" '
+      def is_verified_owner:
+        ($oid > 0) and (.from_id == $oid)
+        and ((.from_is_bot // false) | not)
+        and ((.is_edited // false) | not)
+        and ((.is_forwarded // false) | not)
+        and ((.via_bot_username // "") == "")
+        and (.sender_chat_id == null);
+      if ((.[0].chat_id // 0) < 0) then
+        if (([.[].messages[]] | (length > 0 and all(is_verified_owner)))) then "false" else "true" end
+      else "false" end
+    ' 2>/dev/null || printf 'true')"
+    if [[ "$_warm_is_guest_grp" == "true" ]]; then
+      _warm_leases="$(printf '%s' "$claimed" | jq -r '[.[] | "\(.batch_id):\(.lease_epoch // 0)"] | join(",")' 2>/dev/null || true)"
+      mapfile -t _rel_ids < <(printf '%s' "$claimed" | jq -r '.[].batch_id')
+      if [[ ${#_rel_ids[@]} -gt 0 ]]; then
+        _lease_arg=()
+        [[ -n "$_warm_leases" ]] && _lease_arg=(--lease-epochs "$_warm_leases")
+        python3 -S "$SCRIPT_DIR/queue_store.py" --queue-dir "$QUEUE_DIR" mark-retry --immediate --reason "warm_isolation_guest_group" "${_lease_arg[@]}" -- "${_rel_ids[@]}" >/dev/null 2>&1 || true
+      fi
+      remove_marker_if_mine
+      exit 2
+    fi
+    remove_marker_if_mine
     if [[ -n "$_warm_ids" && "$_warm_owner" =~ ^-?[0-9]+$ ]]; then
       nohup python3 -S "$SCRIPT_DIR/status.py" --base-dir "$(dirname "$QUEUE_DIR")" spawn --chat-id "$_warm_owner" --batch-ids "$_warm_ids" >/dev/null 2>&1 </dev/null &
     fi
+    _warm_bctx='{}'
+    if [[ -n "$_warm_ids" && "$_warm_owner" =~ ^-?[0-9]+$ ]]; then
+      _warm_bctx="$(python3 -S "$SCRIPT_DIR/batch_context.py" --base-dir "$(dirname "$QUEUE_DIR")" --chat-id "$_warm_owner" --batch-ids "$_warm_ids" --limit 8 2>/dev/null || printf '{}')"
+      [[ -n "$_warm_bctx" ]] || _warm_bctx='{}'
+    fi
     # Compact message fields identically to the hook wake payload (-78% size on plain text)
-    # and attach explicit pending_message_ids / reply_mode_hint metadata.
-    printf '%s' "$claimed" | jq -c '
+    # and attach explicit pending_message_ids / reply_mode_hint / batch_context metadata.
+    printf '%s' "$claimed" | jq -c --argjson oid "$_warm_owner_cfg" --argjson bctx "$_warm_bctx" '
+      def is_verified_owner:
+        ($oid > 0) and (.from_id == $oid)
+        and ((.from_is_bot // false) | not)
+        and ((.is_edited // false) | not)
+        and ((.is_forwarded // false) | not)
+        and ((.via_bot_username // "") == "")
+        and (.sender_chat_id == null);
       def compact_msg:
+        . + (if ((.chat_id // 0) < 0) then {is_owner: is_verified_owner} else {} end) |
         with_entries(select(
-          (.key | IN("message_id","chat_id","from_id","text","media_kind","tg_date","is_forwarded","is_album","landed_at"))
+          (.key | IN("message_id","chat_id","from_id","text","media_kind","tg_date","is_forwarded","is_album","landed_at","is_owner","reply_to_bot"))
           or (.value != null and .value != "" and .value != [] and .value != {} and .value != false)
         ));
       (map(. + {messages: (.messages | sort_by(.message_id // 0) | map(compact_msg))})) as $cb |
@@ -143,6 +189,10 @@ while true; do
       ($cb | map(. + {
         chat_id: (.chat_id // null),
         is_group: ((.chat_id // 0) < 0),
+        owner_present: (if ((.chat_id // 0) < 0) then ($bctx.owner_present == true) else true end),
+        owner_message_ids: (if ((.chat_id // 0) < 0) then ($bctx.owner_message_ids // []) else $pending_mids end),
+        allowlist: (if ((.chat_id // 0) < 0) and (($bctx.owner_present == true) | not) then [] else (if $oid > 0 then [$oid] else [] end) end),
+        batch_context: $bctx,
         pending_message_ids: $pending_mids,
         reply_mode_hint: $reply_hint
       }))'

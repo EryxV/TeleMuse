@@ -4,9 +4,15 @@
 Storage: <base_dir>/state/groups.json (mode 0600, flock, O_NOFOLLOW, S_ISREG,
 atomic temp-file + fsync + os.replace, bounded to 64 KiB and 50 groups).
 
-Groups are strictly chat-only (no callbacks, no files/media, no memory access,
-no mechanical DM commands, no terminal/VPS actions). Only the configured owner
-may /install or /uninstall a group.
+Groups are chat-only on the Telegram side (no callbacks, buttons, files/media,
+reactions, or mechanical DM commands) and block terminal/VPS/local-file/private
+account actions. Safe internet and read-only informational tools (e.g. web
+search, calculations) are allowed in groups. Shared memory is available in
+installed groups with a strict no-leak policy (secret-shaped lines are scrubbed
+on non-owner wakes); write authority via memory_bridge.py remember remains
+mechanically locked to verified direct owner messages (numeric
+from_id == owner_id). Only the configured owner may /install or /uninstall a
+group.
 """
 import fcntl
 import json
@@ -49,6 +55,44 @@ _BIDI_ONLY_RE = re.compile(r"[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]+")
 def is_group_chat_id(chat_id):
     """True only for strict negative integer group/supergroup IDs (never bool)."""
     return isinstance(chat_id, int) and not isinstance(chat_id, bool) and chat_id < 0
+
+
+def is_verified_owner_msg(msg, owner_id):
+    """True only for a direct, unforwarded, non-bot, non-edited owner message."""
+    if (
+        not isinstance(msg, dict)
+        or not isinstance(owner_id, int) or isinstance(owner_id, bool) or owner_id <= 0
+    ):
+        return False
+    fid = msg.get("from_id")
+    if not isinstance(fid, int) or isinstance(fid, bool) or fid != owner_id:
+        return False
+    if msg.get("from_is_bot") or msg.get("is_edited") or msg.get("is_forwarded"):
+        return False
+    if msg.get("via_bot_username"):
+        return False
+    if msg.get("sender_chat_id") is not None:
+        return False
+    return True
+
+
+def is_verified_owner_turn(turn, owner_id):
+    """True only for a recorded user turn explicitly attributed to owner_id."""
+    if (
+        not isinstance(turn, dict)
+        or turn.get("role") != "user"
+        or not isinstance(owner_id, int) or isinstance(owner_id, bool) or owner_id <= 0
+    ):
+        return False
+    fid = turn.get("from_id")
+    if not isinstance(fid, int) or isinstance(fid, bool) or fid != owner_id:
+        return False
+    origin = turn.get("origin") or {}
+    if isinstance(origin, dict) and (
+        origin.get("forwarded") or origin.get("via_bot") or origin.get("sender_chat_id") is not None
+    ):
+        return False
+    return True
 
 
 def sanitize_label(raw, max_len=MAX_TITLE_LEN):

@@ -210,12 +210,46 @@ def _batch_event_ids(batch):
     return ids
 
 
-def _enqueue_items_unlocked(queue_dir, items, incoming, now, max_retries):
+def _is_owner_group_batch(batch, owner_id):
+    """True only when a group batch contains >=1 message and ALL are verified owner msgs."""
+    msgs = batch.get("messages") or []
+    return bool(msgs) and not batch.get("callbacks") and all(
+        _groups.is_verified_owner_msg(m, owner_id) for m in msgs
+    )
+
+
+def _split_mixed_group_batch(batch, owner_id):
+    """Split a group batch mixing verified owner and non-owner msgs into two isolated batches."""
+    cid = batch.get("chat_id")
+    if not _groups.is_group_chat_id(cid) or owner_id is None:
+        return [batch]
+    msgs = batch.get("messages") or []
+    owner_msgs = [m for m in msgs if _groups.is_verified_owner_msg(m, owner_id)]
+    guest_msgs = [m for m in msgs if not _groups.is_verified_owner_msg(m, owner_id)]
+    if not owner_msgs or not guest_msgs:
+        return [batch]
+    base_bid = str(batch.get("batch_id") or "b")
+    b_owner = dict(batch)
+    b_owner["batch_id"] = f"{base_bid}_o"
+    b_owner["messages"] = owner_msgs
+    b_guest = dict(batch)
+    b_guest["batch_id"] = f"{base_bid}_g"
+    b_guest["messages"] = guest_msgs
+    return [b_owner, b_guest]
+
+
+def _enqueue_items_unlocked(queue_dir, items, incoming, now, max_retries, owner_id=None):
     existing_eids = _done_event_ids(queue_dir)
     for b in items:
         existing_eids |= _batch_event_ids(b)
-    added = []
+    eff_owner = owner_id if owner_id is not None else _configured_owner()
+    expanded = []
     for b in incoming:
+        if not isinstance(b, dict):
+            continue
+        expanded.extend(_split_mixed_group_batch(b, eff_owner))
+    added = []
+    for b in expanded:
         if not isinstance(b, dict):
             continue
         for key in ("messages", "callbacks"):
@@ -570,6 +604,14 @@ def _claim_items_unlocked(items, now, reclaim_secs, owner_id, limit, dl_path, de
         for chat, cbatches in by_chat.items():
             if _text_burst_debouncing(cbatches, now, debounce_secs):
                 blocked_chats.add(chat)
+    # Ensure no already-queued mixed group batch ever reaches claim together.
+    split_kept = []
+    for b in kept:
+        if b.get("status") == "PENDING":
+            split_kept.extend(_split_mixed_group_batch(b, owner))
+        else:
+            split_kept.append(b)
+    kept = split_kept
     poison_ready = []
     ready_healthy = []
     for b in kept:
@@ -591,6 +633,7 @@ def _claim_items_unlocked(items, now, reclaim_secs, owner_id, limit, dl_path, de
         ready_healthy.append(b)
     # Pick a single target chat scope (owner DM preferred over groups).
     target_chat = None
+    target_is_owner_group = None
     if ready_healthy:
         if any(b.get("chat_id") == owner for b in ready_healthy):
             target_chat = owner
@@ -598,8 +641,14 @@ def _claim_items_unlocked(items, now, reclaim_secs, owner_id, limit, dl_path, de
             def _chat_age_key(b):
                 return (b.get("landed_ts") or b.get("landed_at") or 0, b.get("chat_id") or 0)
             target_chat = min(ready_healthy, key=_chat_age_key).get("chat_id")
+            if _groups.is_group_chat_id(target_chat):
+                same_chat = [b for b in ready_healthy if b.get("chat_id") == target_chat]
+                # Never mix owner-only and non-owner batches in the same group wake.
+                target_is_owner_group = any(_is_owner_group_batch(b, owner) for b in same_chat)
     for b in ready_healthy:
         if b.get("chat_id") != target_chat:
+            continue
+        if target_is_owner_group is not None and _is_owner_group_batch(b, owner) != target_is_owner_group:
             continue
         if len(claimed) >= limit:
             continue
@@ -651,7 +700,7 @@ def cmd_enqueue_and_claim(queue_dir, now, max_retries, reclaim_secs, owner_id=No
     with queue_lock(queue_dir):
         items = _load_pending(pending_path)
         before = _snapshot(items)
-        _enqueue_items_unlocked(queue_dir, items, incoming, now, max_retries)
+        _enqueue_items_unlocked(queue_dir, items, incoming, now, max_retries, owner_id=owner_id)
         kept, claimed = _claim_items_unlocked(
             items, now, reclaim_secs, owner_id, limit, dl_path, debounce_secs=debounce_secs)
         _write_if_changed(pending_path, kept, before)

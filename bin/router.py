@@ -615,6 +615,7 @@ def main():
             msg["route"] = "WAKE"
             msg["is_group"] = True
             msg["chat_only"] = True
+            msg["is_owner"] = _groups.is_verified_owner_msg(msg, owner_id)
             msg["untrusted"] = True
             wake_msgs.append(msg)
             continue
