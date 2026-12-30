@@ -1,0 +1,493 @@
+#!/usr/bin/env python3
+"""Zero-token DM-only message router for telegram-muse-bridge.
+
+Routes every inbound Telegram update into DROP / MECHANICAL / WAKE:
+  - DROP: non-owner, group, edited, threaded, bot, poison-typed, or
+    forged/expired/used callback (expired/used are reported in
+    expired_callbacks so the hook can toast + remove the keyboard).
+  - MECHANICAL: exact /ping /help /health /stop /status /memory and export
+    callbacks, answered without waking the model. Standing rules from
+    shared memory are NOT hardcoded here; they wake the worker, which
+    applies them from batch_context.shared_memory.
+  - WAKE: owner DM messages and validated callbacks. Callback tokens
+    are validated here but consumed by the hook only after durable
+    enqueue (exactly-once with queue event dedupe).
+
+Usage:
+  router.py --bot-id <bot_username> --base-dir <dir> --allowlist '<json>'
+  Reads a JSON array on stdin; outputs
+  {"wake": [...], "mechanical": [...], "expired_callbacks": [...],
+   "drop_count": M}
+"""
+import argparse
+import fcntl
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+
+DEFAULT_BASE = os.path.expanduser("~/workspace/telegram-bridge")
+DROPPED_CAP = 200
+MAX_STDIN_BYTES = 2 * 1024 * 1024
+# No-wake mechanical commands: answered by bin/mechanical.py in the hook
+# without waking the model. Exact command token only (optional @bot
+# suffix, no arguments) so "/ping please think" still wakes the worker.
+MECHANICAL_COMMANDS = ("ping", "help", "health", "stop", "status", "memory",
+                       "decline_system")
+# Callback actions handled mechanically (no model wake). A button is a
+# UI choice for the owner's own session only, never authorization for
+# sensitive/external actions.
+# export_md:<id> / export_file:<id> re-send the owner's own archived
+# reply text as a file (mechanical.py revalidates archive id + hash).
+MECHANICAL_CALLBACK_ACTIONS = ("export_md", "export_file")
+
+
+def _mechanical_callback(action):
+    """Base mechanical action for a callback action id, else None."""
+    if not action:
+        return None
+    base, _, suffix = str(action).partition(":")
+    if base in MECHANICAL_CALLBACK_ACTIONS and suffix:
+        return base
+    return None
+
+
+def annotate_albums(msgs):
+    """Album grouping annotation (defense in depth; hook also annotates)."""
+    groups = {}
+    for m in msgs:
+        gid = m.get("media_group_id") or ""
+        if gid:
+            groups.setdefault(gid, []).append(m)
+    for m in msgs:
+        gid = m.get("media_group_id") or ""
+        if gid and gid in groups:
+            group = groups[gid]
+            m["is_album"] = True
+            m["album_size"] = len(group)
+            m["album_index"] = group.index(m)
+            m.setdefault("album_caption", next(
+                (x.get("caption") for x in group if x.get("caption")), ""))
+        else:
+            m.setdefault("is_album", False)
+            m.setdefault("album_size", 1)
+            m.setdefault("album_index", 0)
+    return msgs
+
+
+def _norm_intent_text(text):
+    t = str(text or "").lower()
+    t = t.replace("ي", "ی").replace("ك", "ک").replace("\u200c", " ")
+    return re.sub(r"\s+", " ", t).strip()
+
+
+# High-confidence imperative system/package/bridge-change requests arriving
+# via Telegram. Handled mechanically (zero tokens, no worker wake) so they
+# cannot stall a Muse worker or drag co-landed healthy messages into
+# DEAD_LETTER. Informational questions ("what is apt?", "چیه؟") pass through.
+_INFO_QUESTION_RE = re.compile(
+    r"(?:\b(?:what\s+(?:is|are|does)|how\s+(?:to|do|does)|explain|why\s+(?:is|does|did)|difference)\b|"
+    r"(?:چیه|چیست|یعنی\s+چی|چطور|چجوری|توضیح\s+بده|فرقش|چه\s+فرقی))"
+)
+_DIRECT_SYS_CMD_RE = re.compile(
+    r"^\s*(?:sudo\s+|apt(?:-get)?\s+(?:update|upgrade|full-upgrade|dist-upgrade|autoremove|install|remove|purge)\b|"
+    r"dpkg\s+-|systemctl\s+|service\s+\S+\s+(?:start|stop|restart|reload)|"
+    r"crontab\s+|chmod\s+|chown\s+|rm\s+-rf\b|reboot\b|shutdown\b)"
+)
+_SYS_TARGET_RE = re.compile(
+    r"(?:\b(?:apt(?:-get)?\s+(?:update|upgrade|full-upgrade|dist-upgrade|autoremove|install|remove|purge)|"
+    r"apt(?:-get)?|dpkg|sudo|systemctl|crontab|pip3?\s+install|npm\s+install|"
+    r"rm\s+-rf|telegram-bridge|bridge\s+config|config\.json)\b|"
+    r"(?:آپدیت|اپدیت|به‌روزرسانی|به\s+روزرسانی|بروزرسانی)\s+(?:پکیج|بسته|سیستم|سرور)|"
+    r"(?:پکیج|بسته)(?:\s*ها)?\s+(?:رو|را)?\s*(?:آپدیت|اپدیت|آپگرید|اپگرید|بروز|به\s+روز)|"
+    r"(?:دستور\s+سیستمی|کانفیگ\s+(?:پل|تلگرام|بریج)|هوک\s+(?:تلگرام|پل)|تلگرام\s*بریج))"
+)
+_IMPERATIVE_ACTION_RE = re.compile(
+    r"(?:\b(?:run|execute|exec|install|upgrade|update|restart|modify|edit|disable|enable|delete|remove|apply|change)\b|"
+    r"(?:اجرا|بزن|انجام\s+بده|آپدیت|اپدیت|آپگرید|اپگرید|نصب|ریستارت|تغییر\s+بده|ویرایش|حذف|پاک|غیرفعال|فعال))"
+)
+
+
+def _is_system_command_request(text):
+    """True only for high-confidence requests to execute OS/package/bridge changes."""
+    norm = _norm_intent_text(text)
+    if not norm or len(norm) > 500:
+        return False
+    if _INFO_QUESTION_RE.search(norm):
+        return False
+    if _DIRECT_SYS_CMD_RE.search(norm):
+        return True
+    return bool(_SYS_TARGET_RE.search(norm) and _IMPERATIVE_ACTION_RE.search(norm))
+
+
+def _mechanical_command(text, bot_id):
+    m = re.fullmatch(r"/(ping|help|health|stop|status|memory)(?:@([A-Za-z0-9_]+))?",
+                     (text or "").strip())
+    if m:
+        if m.group(2) and m.group(2).lower() != bot_id.lower():
+            return None
+        return m.group(1)
+    return None
+
+
+
+
+def _write_stop_marker(base_dir, msg, now):
+    """Synchronously record /stop so an in-flight reply.py sees it.
+
+    stopped_at is the command's tg_date (falling back to poll time):
+    messages sent after the /stop resume normally.
+    """
+    qdir = os.path.join(base_dir, "queue")
+    os.makedirs(qdir, exist_ok=True)
+    stopped_at = msg.get("tg_date")
+    if not isinstance(stopped_at, (int, float)) or isinstance(stopped_at, bool):
+        stopped_at = now
+    marker = {"stopped_at": stopped_at, "chat_id": msg.get("chat_id"),
+              "message_id": msg.get("message_id"),
+              # Landing sequence for callback suppression in reply.py.
+              "landed_at": now}
+    path = os.path.join(qdir, "stop.json")
+    with _lock(path + ".lock"):
+        try:
+            with open(path, encoding="utf-8") as _fh:
+                existing = json.load(_fh)
+            if isinstance(existing, dict) and isinstance(
+                    existing.get("stopped_at"), (int, float)) \
+                    and existing["stopped_at"] >= stopped_at:
+                return
+        except (OSError, ValueError):
+            pass
+        _atomic_write_json(path, marker)
+
+
+def _safe_bot_id(raw):
+    s = re.sub(r"[^A-Za-z0-9_.-]+", "_", (raw or "default").lstrip("@").strip())
+    return s or "default"
+
+
+def _norm_tid(tid):
+    if tid is None:
+        return None
+    if isinstance(tid, bool):
+        return "invalid"
+    s = str(tid).strip()
+    if not s or s.lower() == "null":
+        return None
+    try:
+        return int(s)
+    except ValueError:
+        return "invalid"
+
+
+@contextmanager
+def _lock(lock_path):
+    os.makedirs(os.path.dirname(lock_path), exist_ok=True)
+    with open(lock_path, "a+", encoding="utf-8") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def _atomic_write_json(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".tmp-", suffix=".json")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(obj, fh, ensure_ascii=False, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def _record_unknown_senders(base_dir, msgs, reason, now, lock_path):
+    """Aggregate unknown DM senders under one lock and one atomic fsync."""
+    if not msgs:
+        return
+    u_path = os.path.join(base_dir, "queue", "unknown_senders.json")
+    with _lock(lock_path):
+        if os.path.islink(u_path):
+            return
+        data = {}
+        if os.path.isfile(u_path):
+            try:
+                with open(u_path, encoding="utf-8") as _fh:
+                    data = json.load(_fh)
+                if not isinstance(data, dict):
+                    raise ValueError("shape")
+            except (OSError, ValueError):
+                try:
+                    os.replace(u_path, f"{u_path}.corrupt.{int(time.time())}")
+                except OSError:
+                    pass
+                data = {}
+        for msg in msgs:
+            key = f"{msg.get('chat_id')}:{msg.get('from_id')}"
+            rec = data.get(key)
+            if not isinstance(rec, dict):
+                rec = {
+                    "chat_id": msg.get("chat_id"),
+                    "from_id": msg.get("from_id"),
+                    "from_username": msg.get("from_username", ""),
+                    "from_first_name": msg.get("from_first_name", ""),
+                    "reason": reason,
+                    "count": 0,
+                    "first_seen": now,
+                }
+            try:
+                rec["count"] = int(rec.get("count") or 0) + 1
+            except (TypeError, ValueError):
+                rec["count"] = 1
+            rec["last_seen"] = now
+            rec["reason"] = reason
+            data[key] = rec
+        if len(data) > DROPPED_CAP:
+            def _seen(kv):
+                v = kv[1].get("last_seen", 0) if isinstance(kv[1], dict) else 0
+                return v if isinstance(v, (int, float)) and not isinstance(v, bool) else 0
+            data = dict(sorted(data.items(), key=_seen)[-DROPPED_CAP:])
+        _atomic_write_json(u_path, data)
+
+
+def _record_unknown_sender(base_dir, msg, reason, now, lock_path):
+    _record_unknown_senders(base_dir, [msg], reason, now, lock_path)
+
+
+def main():
+    ap = argparse.ArgumentParser(description="DM-only message router (DROP/MECHANICAL/WAKE)")
+    ap.add_argument("--bot-id", required=True)
+    ap.add_argument("--base-dir", default=DEFAULT_BASE)
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--allowlist", default="[]")
+    ap.add_argument("--now", type=int, default=None)
+    ap.add_argument("--dry-run", action="store_true")
+    args = ap.parse_args()
+
+    now = args.now if args.now is not None else int(time.time())
+    bot_id = _safe_bot_id(args.bot_id)
+    cfg_path = args.config or os.path.join(args.base_dir, "config.json")
+    cfg = {}
+    if os.path.isfile(cfg_path):
+        try:
+            with open(cfg_path, encoding="utf-8") as _fh:
+                cfg = json.load(_fh)
+        except (OSError, ValueError):
+            cfg = {}
+
+    raw_in = sys.stdin.read(MAX_STDIN_BYTES + 1)
+    if len(raw_in) > MAX_STDIN_BYTES:
+        print(json.dumps({"ok": False, "error": "stdin_too_large"}), file=sys.stderr)
+        return 2
+    raw_in = raw_in.strip()
+    try:
+        msgs = json.loads(raw_in) if raw_in else []
+    except ValueError:
+        print(json.dumps({"ok": False, "error": "invalid_json_input"}), file=sys.stderr)
+        return 2
+    if not isinstance(msgs, list):
+        print(json.dumps({"ok": False, "error": "input_must_be_json_array"}), file=sys.stderr)
+        return 2
+
+    if not isinstance(cfg, dict):
+        cfg = {}
+    sec = cfg.get("security") if isinstance(cfg.get("security"), dict) else {}
+    _owner_cfg = sec.get("owner_id")
+    owner_id = int(_owner_cfg) if isinstance(_owner_cfg, int) and not isinstance(_owner_cfg, bool) and _owner_cfg > 0 else None
+
+    # DM-only: no groups, no ambient buffer, no activation toggle.
+    lock_path = os.path.join(args.base_dir, "queue", ".queue.lock")
+
+    wake_msgs = []
+    mechanical_msgs = []
+    expired_callbacks = []
+    drop_count = 0
+    unknown_batch = []
+
+    for msg in msgs:
+        if not isinstance(msg, dict):
+            drop_count += 1
+            continue
+        # Poison JSON type validation: wrong-typed fields drop the
+        # message instead of crashing the whole poll.
+        if not isinstance(msg.get("chat_id"), int) \
+                or isinstance(msg.get("chat_id"), bool) \
+                or not isinstance(msg.get("from_id"), int) \
+                or isinstance(msg.get("from_id"), bool) \
+                or not isinstance(msg.get("message_id"), int) \
+                or isinstance(msg.get("message_id"), bool) \
+                or not isinstance(msg.get("text") or "", str) \
+                or not isinstance(msg.get("media_kind") or "text", str) \
+                or (msg.get("callback_data") is not None
+                    and not isinstance(msg.get("callback_data"), str)) \
+                or (msg.get("callback_id") is not None
+                    and not isinstance(msg.get("callback_id"), str)):
+            drop_count += 1
+            continue
+        for _k in ("from_username", "via_bot_username", "caption",
+                   "media_group_id", "chat_type"):
+            if msg.get(_k) is not None and not isinstance(msg.get(_k), str):
+                msg[_k] = ""
+        cid = msg.get("chat_id")
+        cid_s = str(cid)
+        fid = msg.get("from_id")
+        fname = (msg.get("from_username") or "").lstrip("@").lower()
+        is_group = cid_s.startswith("-")
+        text = msg.get("text") or ""
+        m_kind = msg.get("media_kind") or "text"
+
+        # 1. Always DROP self messages
+        if fname and fname == bot_id.lower():
+            drop_count += 1
+            continue
+
+        # 2. DM-only routing: chat_id == from_id == owner_id, private, human, unedited.
+        chat_type = msg.get("chat_type")
+        if msg.get("callback_id"):
+            # Inline-button callback: owner DM only + single-use registry
+            # token (forged/duplicate/expired/mismatched callbacks drop).
+            ok_cb = (
+                owner_id is not None and not is_group and cid == owner_id
+                and fid == owner_id and chat_type == "private"
+                and not msg.get("from_is_bot") and not msg.get("is_edited")
+                and msg.get("message_thread_id") is None
+            )
+            action = None
+            cb_token = None
+            origin_mid = None
+            if ok_cb:
+                m = re.fullmatch(r"cb1:([A-Za-z0-9_-]{16,64})",
+                                 str(msg.get("callback_data") or ""))
+                if m:
+                    cb_token = m.group(1)
+                    reg_path = os.path.join(
+                        args.base_dir, "queue", "callback-registry.json")
+                    # Shared lock file with the helper registry
+                    # (registry path + ".lock").
+                    with _lock(reg_path + ".lock"):
+                        entries = {}
+                        if os.path.isfile(reg_path):
+                            try:
+                                with open(reg_path, encoding="utf-8") as _fh:
+                                    data = json.load(_fh)
+                                if isinstance(data, dict) and isinstance(
+                                        data.get("entries"), dict):
+                                    entries = data["entries"]
+                                else:
+                                    raise ValueError("shape")
+                            except (OSError, ValueError):
+                                # Corrupt registry: quarantine, fail closed.
+                                try:
+                                    os.replace(
+                                        reg_path,
+                                        f"{reg_path}.corrupt.{now}")
+                                except OSError:
+                                    pass
+                                entries = {}
+                        entry = entries.get(cb_token)
+                        if isinstance(entry, dict) \
+                                and entry.get("chat_id") == owner_id \
+                                and entry.get("message_id") in (
+                                    None, msg.get("message_id")) \
+                                and isinstance(entry.get("action"), str):
+                            expires = entry.get("expires_at")
+                            if entry.get("used_at"):
+                                expired_callbacks.append({
+                                    "callback_id": msg.get("callback_id"),
+                                    "message_id": msg.get("message_id"),
+                                    "chat_id": owner_id, "reason": "used",
+                                    "remove_keyboard": True})
+                            elif not isinstance(expires, (int, float)) \
+                                    or isinstance(expires, bool) \
+                                    or expires <= now:
+                                expired_callbacks.append({
+                                    "callback_id": msg.get("callback_id"),
+                                    "message_id": msg.get("message_id"),
+                                    "chat_id": owner_id, "reason": "expired",
+                                    "remove_keyboard": True})
+                            else:
+                                # Validate only: consumption happens in
+                                # the hook AFTER durable enqueue, so a
+                                # crash/redelivery is exactly-once via
+                                # queue event dedupe + consume.
+                                action = entry["action"]
+                                origin_mid = entry.get("origin_message_id")
+            if action:
+                # A callback has no tg_date of its own; the button
+                # message date must never become its timestamp (that
+                # produced a fake 304.8s e2e). Landed time is `now`.
+                msg["tg_date"] = None
+                msg["callback_at"] = now
+                msg["callback_action"] = action
+                msg["callback_token"] = cb_token
+                if isinstance(origin_mid, int) and not isinstance(origin_mid, bool):
+                    msg["origin_message_id"] = origin_mid
+                mech_cb = _mechanical_callback(action)
+                if mech_cb:
+                    msg["route"] = "MECHANICAL"
+                    msg["mechanical_command"] = mech_cb
+                    mechanical_msgs.append(msg)
+                else:
+                    msg["route"] = "WAKE"
+                    wake_msgs.append(msg)
+            else:
+                drop_count += 1
+            continue
+        if (
+            owner_id is None
+            or is_group
+            or cid != owner_id
+            or fid != owner_id
+            or (chat_type is not None and chat_type != "private")
+            or msg.get("from_is_bot")
+            or msg.get("is_edited")
+            or msg.get("message_thread_id") is not None
+        ):
+            drop_count += 1
+            # Only record genuinely unknown DM senders, aggregated once per
+            # poll; owner group/edited/service drops are not evidence.
+            if not args.dry_run and fid != owner_id and not is_group:
+                unknown_batch.append(msg)
+            continue
+        # Owner DM passed every DM-only gate above; mechanical commands
+        # are diverted before enqueue/wake. Media/captions never qualify.
+        mech = None
+        if m_kind == "text" and not msg.get("is_forwarded") \
+                and not msg.get("via_bot_username"):
+            mech = _mechanical_command(text, bot_id)
+            if not mech and _is_system_command_request(text):
+                mech = "decline_system"
+        if mech:
+            msg["route"] = "MECHANICAL"
+            msg["mechanical_command"] = mech
+            if mech == "stop" and not args.dry_run:
+                _write_stop_marker(args.base_dir, msg, now)
+            mechanical_msgs.append(msg)
+            continue
+        msg["route"] = "WAKE"
+        wake_msgs.append(msg)
+
+    _record_unknown_senders(args.base_dir, unknown_batch, "dm_only_rejected", now, lock_path)
+    annotate_albums(wake_msgs)
+    print(json.dumps({
+        "wake": wake_msgs,
+        "mechanical": mechanical_msgs,
+        "expired_callbacks": expired_callbacks,
+        "drop_count": drop_count,
+    }, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,6 @@
+id: "custom.telegram-bot"
+title: "Telegram Bot"
+description: "DM-only Telegram bot for the owner: owner chat only, groups/approvals disabled, inline callback buttons enabled (single-use registry tokens), file sends restricted to allowed workspace roots."
+include_in_prompt: true
+require_auth: true
+aliases: ["Telegram", "TeleMuse"]

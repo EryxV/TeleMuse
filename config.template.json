@@ -1,0 +1,48 @@
+{
+  "bot_username": "",
+  "response_prefix": "",
+  "features": {
+    "ack_reactions": true,
+    "transcript_md": false,
+    "rtl_wrap": false
+  },
+  "polling": {
+    "allowed_updates": [
+      "message",
+      "callback_query"
+    ]
+  },
+  "security": {
+    "dm_only": true,
+    "owner_id": null,
+    "fail_closed_allowlist": true,
+    "fail_closed_groups": true,
+    "allowed_group_ids": [],
+    "allowed_send_roots": [
+      "~/workspace/your_files",
+      "~/workspace/telegram-bridge/media",
+      "~/workspace/telegram-bridge/outbox"
+    ],
+    "allowed_download_roots": [
+      "~/workspace/telegram-bridge/media"
+    ]
+  },
+  "media": {
+    "max_download_bytes": 20971520
+  },
+  "companions": {
+    "typing_keeper_enabled": true,
+    "typing_max_secs": 1200,
+    "watch_window_secs": 4,
+    "lease_secs": 540,
+    "reclaim_secs": 300,
+    "inbound_debounce_secs": 2,
+    "warm_enabled": false,
+    "warm_idle_secs": 45,
+    "warm_total_secs": 180
+  },
+  "notifications": {
+    "default_chat_id": "",
+    "quiet_hours": ""
+  }
+}

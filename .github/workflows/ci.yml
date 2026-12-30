@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    env:
+      GIT_DEFAULT_HASH: sha256
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check shell script syntax
+        run: |
+          for f in bin/*.sh hooks/*.sh; do
+            bash -n "$f"
+          done
+      - name: Run offline unit tests
+        run: python3 -m unittest discover -s tests -v
