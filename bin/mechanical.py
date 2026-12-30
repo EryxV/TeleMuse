@@ -178,11 +178,8 @@ def learned_memory_text(base_dir, memory_file=None):
     import memory_bridge
     path = memory_file or os.path.join(os.path.expanduser("~"), "MEMORY.md")
     try:
-        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-        fd = os.open(path, flags)
-        with os.fdopen(fd, "r", encoding="utf-8") as fh:
-            raw = fh.read()
-    except OSError:
+        raw, _ = memory_bridge._read_nofollow(path)
+    except (OSError, ValueError):
         return "🧠 هنوز حافظهٔ مشترکی پیدا نشد."
     sliced = memory_bridge._section_slice(raw)
     if sliced is None:

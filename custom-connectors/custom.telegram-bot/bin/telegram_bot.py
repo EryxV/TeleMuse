@@ -947,22 +947,30 @@ def send_message_once(chat_id, payload, idempotency_key=None, force_retry=False)
                            error=str(exc), payload_hash=phash)
         return {"ok": False, "ambiguous": True, "status": "UNKNOWN",
                 "error": _redact(str(exc))[:200]}
-    if not isinstance(result, dict):
-        result = {"ok": False, "description": "malformed Telegram response"}
+    if not isinstance(result, dict) or type(result.get("ok")) is not bool:
+        result = {"ok": False, "ambiguous": True, "status": "UNKNOWN",
+                  "description": "malformed Telegram response"}
     if idempotency_key:
         mid = ((result.get("result") or {}).get("message_id")
                if isinstance(result.get("result"), dict) else None)
-        if result.get("ok") and mid is not None:
+        if result.get("ok") and type(mid) is int:
             _ledger_record(chat_id, idempotency_key, [mid], status="SENT", payload_hash=phash)
         elif result.get("ok"):
             _ledger_record(chat_id, idempotency_key, [], status="UNKNOWN",
-                           error="ok response without message_id", payload_hash=phash)
+                           error="ok response without valid integer message_id", payload_hash=phash)
+            result["ambiguous"] = True
+            result["status"] = "UNKNOWN"
         else:
             code = result.get("error_code")
-            # 5xx may mean delivered; only definitive 4xx is safely FAILED.
-            status = "UNKNOWN" if isinstance(code, int) and not isinstance(code, bool) and code >= 500 else "FAILED"
+            # Only definitive 4xx (excluding 408 timeout) guarantees non-delivery;
+            # 408, 5xx, missing, or malformed error codes are ambiguous (UNKNOWN).
+            is_definitive_4xx = (type(code) is int and 400 <= code < 500 and code != 408)
+            status = "FAILED" if is_definitive_4xx else "UNKNOWN"
             _ledger_record(chat_id, idempotency_key, [], status=status,
                            error=str(result.get("description") or result), payload_hash=phash)
+            if status == "UNKNOWN":
+                result["ambiguous"] = True
+                result["status"] = "UNKNOWN"
     return result
 
 
@@ -1652,24 +1660,31 @@ def upload_file(
                            error=str(exc), payload_hash=phash)
         return {"ok": False, "ambiguous": True, "status": "UNKNOWN",
                 "error": _redact(str(exc))[:200]}
-    if not isinstance(result, dict):
-        result = {"ok": False, "description": "malformed Telegram response"}
+    if not isinstance(result, dict) or type(result.get("ok")) is not bool:
+        result = {"ok": False, "ambiguous": True, "status": "UNKNOWN",
+                  "description": "malformed Telegram response"}
     mid = ((result.get("result") or {}).get("message_id")
            if isinstance(result.get("result"), dict) else None)
     if idempotency_key:
-        if result.get("ok") and mid is not None:
+        if result.get("ok") and type(mid) is int:
             _ledger_record(chat_id, idempotency_key, [mid], status="SENT",
                            payload_hash=phash)
         elif result.get("ok"):
             _ledger_record(chat_id, idempotency_key, [], status="UNKNOWN",
-                           error="ok response without message_id",
+                           error="ok response without valid integer message_id",
                            payload_hash=phash)
+            result["ambiguous"] = True
+            result["status"] = "UNKNOWN"
         else:
             code = result.get("error_code")
-            status = "UNKNOWN" if isinstance(code, int) and not isinstance(code, bool) and code >= 500 else "FAILED"
+            is_definitive_4xx = (type(code) is int and 400 <= code < 500 and code != 408)
+            status = "FAILED" if is_definitive_4xx else "UNKNOWN"
             _ledger_record(chat_id, idempotency_key, [], status=status,
                            error=str(result.get("description") or result),
                            payload_hash=phash)
+            if status == "UNKNOWN":
+                result["ambiguous"] = True
+                result["status"] = "UNKNOWN"
     if tokens and result.get("ok") and mid:
         bind_callback_message(tokens, mid)
     elif tokens and not result.get("ambiguous"):

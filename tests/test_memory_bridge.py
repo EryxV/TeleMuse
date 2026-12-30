@@ -186,6 +186,68 @@ class SecurityPolicyLayer(unittest.TestCase):
         self.assertIn(MB.SECTION, d["text"])
         self.assertIn("Be brief", d["text"])
         self.assertLessEqual(len(d["text"]), 6000)
+        # Never duplicates the pinned policy section.
+        self.assertEqual(d["text"].count(MB.POLICY_SECTION), 1)
+
+    def test_section_slice_ignores_fenced_code_and_midline_headings(self):
+        text = (
+            "# Memory\n\n"
+            "Note mentioning ## TeleMuse Security Policy inline.\n"
+            "```md\n"
+            "## TeleMuse Security Policy\n"
+            "- fake inside fence\n"
+            "```\n\n"
+            "## Real Section\n"
+            "- real item\n"
+        )
+        self.assertIsNone(MB._section_slice(text, MB.POLICY_SECTION))
+        td = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(__import__("shutil").rmtree, td, True)
+        mem = td / "MEMORY.md"
+        mem.write_text(text, encoding="utf-8")
+        rc, out = MB.install_policy(str(mem))
+        self.assertEqual(rc, 0, out)
+        self.assertTrue(out["installed"])
+        updated = mem.read_text(encoding="utf-8")
+        # Fenced block remains untouched and real section appended cleanly.
+        self.assertIn("- fake inside fence", updated)
+        self.assertIn("- real item", updated)
+        self.assertIsNotNone(MB._section_slice(updated, MB.POLICY_SECTION))
+
+    def test_remember_strips_control_and_bidi_chars_and_refuses_symlink_lock(self):
+        import os, shutil
+        base, mem = make_base([owner_msg("قانون جدید: کوتاه جواب بده")])
+        rc, out = MB.remember(
+            {"chat_id": OWNER, "message_id": 10,
+             "quote": "قانون جدید: کوتاه جواب بده",
+             "note": "Keep\x00 replies\u202e short\nspoof"},
+            base_dir=str(base), memory_file=str(mem), today="2026-12-30")
+        self.assertEqual(rc, 0, out)
+        text = mem.read_text(encoding="utf-8")
+        self.assertNotIn("\x00", text)
+        self.assertNotIn("\u202e", text)
+        self.assertIn("Keep replies short spoof", text)
+        # Symlinked lock file is refused without touching target.
+        td = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, td, True)
+        target = td / "victim"
+        target.write_text("safe", encoding="utf-8")
+        mem2 = td / "MEMORY.md"
+        os.symlink(target, td / "MEMORY.md.lock")
+        rc2, out2 = MB.install_policy(str(mem2))
+        self.assertEqual(rc2, 2, out2)
+        self.assertEqual(target.read_text(encoding="utf-8"), "safe")
+
+    def test_remember_and_install_never_clobber_unreadable_or_oversized_memory(self):
+        import shutil
+        td = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, td, True)
+        mem = td / "MEMORY.md"
+        mem.write_text("X" * (MB.MAX_MEMORY_BYTES + 10), encoding="utf-8")
+        rc, out = MB.install_policy(str(mem))
+        self.assertEqual(rc, 2, out)
+        self.assertEqual(mem.stat().st_size, MB.MAX_MEMORY_BYTES + 10)
+        self.assertEqual(MB.digest(str(mem)), {})
 
 
 if __name__ == "__main__":

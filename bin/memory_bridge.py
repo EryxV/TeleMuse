@@ -4,21 +4,25 @@
 Inbound (main -> Telegram): `digest` prints a size-capped copy of
 ~/MEMORY.md; batch_context embeds it in every wake payload so a fresh
 worker knows the owner's standing facts/preferences/rules without
-reading files. No standing rule is hardcoded in bridge code. Mechanical, zero model tokens
-beyond the digest itself (~3KB today, hard cap below).
+reading files.
 
-Outbound (Telegram -> main): `remember` is the ONLY write path. When
-the owner states a durable rule/preference/fact in his own words in the
-owner DM, the worker pipes JSON on stdin:
+Install-time Layer 2 security rule: `install-policy` idempotently writes
+`## TeleMuse Security Policy` to ~/MEMORY.md (mode 0600, flock, O_NOFOLLOW)
+so indirect terminal/VPS/VM commands missed by router.py are still refused
+and redirected to the Muse app. `digest()` always pins that section first.
+
+Outbound (Telegram -> main): `remember` is the ONLY user-driven write path.
+When the owner states a durable rule/preference/fact in their own words in
+the owner DM, the worker pipes JSON on stdin:
   {"chat_id":..., "message_id":..., "quote":"<verbatim excerpt>",
    "note":"<one-line distilled rule>"}
 Validation (fail-closed, append-only):
   - chat_id must equal configured owner_id;
   - quote must appear verbatim in that owner message as stored in
     queue/pending.json or state recent_turns, and that message must
-    not be forwarded / via-bot (forwarded content is never the owner's
-    words, so it can never become memory);
-  - note: single line, <=300 chars, no secret-shaped content;
+    not be forwarded / via-bot;
+  - note/quote: single line, <=300 chars, control/bidi chars stripped,
+    no secret-shaped content;
   - dedupe on normalized note; section capped at 50 entries;
   - appended under "## Learned via Telegram" in ~/MEMORY.md with
     date + provenance, lock + atomic replace, mode 0600.
@@ -29,13 +33,16 @@ import fcntl
 import json
 import os
 import re
+import stat
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HOME = os.path.expanduser("~")
 DIGEST_CAP = 6000
+MAX_MEMORY_BYTES = 1024 * 1024  # 1 MiB cap protects RAM-constrained VMs
 NOTE_CAP = 300
 SECTION = "## Learned via Telegram"
 POLICY_SECTION = "## TeleMuse Security Policy"
@@ -57,6 +64,9 @@ _SECRET_RE = re.compile(
     r"password|passwd|api[_-]?key|secret|token\s*[:=]|"
     r"رمز\s*[:=]|پسورد|"
     r"BEGIN [A-Z ]*PRIVATE KEY)", re.IGNORECASE)
+_CTRL_AND_BIDI_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+_FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})")
+_H2_RE = re.compile(r"^##[ \t]+")
 
 
 def owner_id(base_dir):
@@ -68,24 +78,105 @@ def owner_id(base_dir):
     return oid if isinstance(oid, int) and not isinstance(oid, bool) and oid > 0 else None
 
 
+def _sanitize_inline(text):
+    """Strip control and Unicode bidi-override chars and collapse whitespace."""
+    cleaned = _CTRL_AND_BIDI_RE.sub("", str(text or ""))
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
 def _section_slice(text, heading=SECTION):
-    """Return (head, section_body, rest_after_section) for heading, else None."""
-    if heading not in text:
+    """Return (head, section_body, rest_after_section) for exact H2 heading.
+
+    Only matches headings at column 0 outside fenced code blocks so quoted
+    examples or mid-line references never split or corrupt ~/MEMORY.md.
+    """
+    lines = text.splitlines(keepends=True)
+    fence_char = None
+    fence_len = 0
+    start_idx = None
+    body_start = None
+    end_idx = len(lines)
+    pos = 0
+    offsets = []
+    for ln in lines:
+        offsets.append(pos)
+        pos += len(ln)
+    offsets.append(pos)
+
+    target = heading.strip()
+    for i, ln in enumerate(lines):
+        stripped = ln.rstrip("\r\n")
+        fm = _FENCE_RE.match(stripped)
+        if fm:
+            marker = fm.group(1)
+            if fence_char is None:
+                fence_char, fence_len = marker[0], len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len and stripped.strip() == marker:
+                fence_char, fence_len = None, 0
+            continue
+        if fence_char is not None:
+            continue
+        if start_idx is None:
+            if stripped.rstrip() == target:
+                start_idx = i
+                body_start = i + 1
+        elif _H2_RE.match(stripped):
+            end_idx = i
+            break
+    if start_idx is None:
         return None
-    head, _, after = text.partition(heading)
-    after = after.lstrip("\r\n")
-    m = re.search(r"(?m)^##\s+", after)
-    if m:
-        return head, after[:m.start()], after[m.start():]
-    return head, after, ""
+    head = text[:offsets[start_idx]]
+    body = text[offsets[body_start]:offsets[end_idx]]
+    rest = text[offsets[end_idx]:]
+    return head, body, rest
 
 
-def _read_nofollow(path):
-    """Open regular non-symlink file with O_NOFOLLOW."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+def _read_nofollow(path, max_bytes=MAX_MEMORY_BYTES):
+    """Read a regular non-symlink file safely; return (text, mtime_int)."""
+    flags = (os.O_RDONLY
+             | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_NONBLOCK", 0))
     fd = os.open(path, flags)
-    with os.fdopen(fd, "r", encoding="utf-8") as fh:
-        return fh.read()
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("memory file is not a regular file")
+        if st.st_size > max_bytes:
+            raise ValueError(f"memory file exceeds {max_bytes} bytes")
+        chunks = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > max_bytes:
+                raise ValueError(f"memory file exceeds {max_bytes} bytes")
+            chunks.append(chunk)
+        text = b"".join(chunks).decode("utf-8", errors="replace")
+        return text, int(st.st_mtime)
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _file_lock(lock_path):
+    """Exclusive flock on a regular non-symlink lock file (mode 0600)."""
+    parent = os.path.dirname(os.path.abspath(lock_path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("lock path is not a regular file")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
 
 
 def _atomic_write_text(path, text):
@@ -110,52 +201,68 @@ def _atomic_write_text(path, text):
 def digest(memory_file=None, cap=DIGEST_CAP):
     path = memory_file or os.path.join(HOME, "MEMORY.md")
     try:
-        if os.path.islink(path):
-            return {}
-        text = _read_nofollow(path)
-        mtime = int(os.path.getmtime(path))
-    except OSError:
+        text, mtime = _read_nofollow(path)
+    except (OSError, ValueError):
         return {}
+    cap = max(256, int(cap))
     truncated = len(text) > cap
     if truncated:
         marker = "\n…[digest truncated]…\n"
-        pinned_blocks = []
-        policy_slice = _section_slice(text, POLICY_SECTION)
-        if policy_slice is not None:
-            pol_head, pol_body, _ = policy_slice
-            pol_pos = len(pol_head)
-            if pol_pos >= cap // 3 and pol_pos < len(text) - (cap - cap // 3):
-                pinned_blocks.append(
-                    f"{POLICY_SECTION}\n{pol_body.strip()}"[:min(len(pol_body) + len(POLICY_SECTION) + 2, cap // 4)]
-                )
-        sliced = _section_slice(text, SECTION)
-        if sliced is not None:
-            sec_head, sec_body, _ = sliced
-            sec_pos = len(sec_head)
-            if sec_pos >= cap // 3 and sec_pos < len(text) - (cap - cap // 3):
-                learned_budget = min(len(sec_body), cap // 3)
-                pinned_blocks.append(
-                    f"{SECTION}\n{sec_body[:learned_budget].rstrip()}"
-                )
-        if pinned_blocks:
-            pinned_text = marker + marker.join(pinned_blocks) + marker
-            rem = max(0, cap - len(pinned_text))
-            h_n = rem // 3
-            t_n = rem - h_n
-            head_chunk = text[:h_n].rstrip() if h_n > 0 else ""
-            tail_chunk = text[-t_n:].lstrip() if t_n > 0 else ""
-            text = head_chunk + pinned_text + tail_chunk
+        pinned = []
+        remainder = text
+
+        # Always pin the security policy first regardless of position in file,
+        # and remove it from remainder so it is never duplicated or dropped.
+        pol_slice = _section_slice(remainder, POLICY_SECTION)
+        if pol_slice is not None:
+            p_head, p_body, p_rest = pol_slice
+            pol_block = f"{POLICY_SECTION}\n{p_body.strip()}"
+            pol_budget = min(len(pol_block), cap // 3)
+            pinned.append(pol_block[:pol_budget].rstrip())
+            remainder = (p_head.rstrip("\n") + "\n\n" + p_rest.lstrip("\n")).strip()
+
+        # Also preserve newest learned entries (top of SECTION) without duplication.
+        sec_slice = _section_slice(remainder, SECTION)
+        if sec_slice is not None:
+            s_head, s_body, s_rest = sec_slice
+            s_body_clean = s_body.strip()
+            if s_body_clean:
+                learned_budget = min(len(s_body_clean) + len(SECTION) + 1, cap // 3)
+                learned_block = f"{SECTION}\n{s_body_clean}"[:learned_budget].rstrip()
+                pinned.append(learned_block)
+                remainder = (s_head.rstrip("\n") + "\n\n" + s_rest.lstrip("\n")).strip()
+
+        if pinned:
+            prefix = "\n\n".join(pinned)
+            if remainder:
+                rem_budget = max(0, cap - len(prefix) - len(marker))
+                if rem_budget > 0:
+                    if len(remainder) <= rem_budget:
+                        text = f"{prefix}\n\n{remainder}"[:cap]
+                    else:
+                        avail = max(0, rem_budget - len(marker))
+                        h_n = avail // 3
+                        t_n = avail - h_n
+                        if h_n and t_n:
+                            mid = (remainder[:h_n].rstrip() + marker
+                                   + remainder[-t_n:].lstrip())
+                        else:
+                            mid = remainder[:avail].rstrip()
+                        text = f"{prefix}{marker}{mid}"[:cap]
+                else:
+                    text = prefix[:cap]
+            else:
+                text = prefix[:cap]
         else:
             avail = max(0, cap - len(marker))
-            head_len, tail_len = avail // 3, avail - avail // 3
-            text = text[:head_len] + marker + text[-tail_len:]
+            h_n, t_n = avail // 3, avail - avail // 3
+            text = text[:h_n] + marker + text[-t_n:]
     return {"source": "~/MEMORY.md (shared with main chat)",
             "updated_at": mtime, "truncated": truncated, "text": text}
 
 
 def _owner_message_text(base_dir, oid, message_id):
     """Verbatim text of an owner, non-forwarded message, else None."""
-    # In-flight batches first (current message not yet recorded).
     try:
         with open(os.path.join(base_dir, "queue", "pending.json"),
                   encoding="utf-8") as fh:
@@ -200,8 +307,8 @@ def remember(payload, base_dir=BASE_DIR, memory_file=None, today=None):
     oid = owner_id(base_dir)
     if oid is None or isinstance(payload.get("chat_id"), bool) or payload.get("chat_id") != oid:
         return 2, {"ok": False, "error": "DM-only fail-closed"}
-    quote = str(payload.get("quote") or "").strip()
-    note = re.sub(r"\s+", " ", str(payload.get("note") or "")).strip()
+    quote = _sanitize_inline(payload.get("quote"))
+    note = _sanitize_inline(payload.get("note"))
     mid = payload.get("message_id")
     if not quote or len(quote) > NOTE_CAP or not note or len(note) > NOTE_CAP \
             or not isinstance(mid, int) or isinstance(mid, bool):
@@ -209,7 +316,7 @@ def remember(payload, base_dir=BASE_DIR, memory_file=None, today=None):
     if _SECRET_RE.search(note) or _SECRET_RE.search(quote):
         return 2, {"ok": False, "error": "secret-shaped content refused"}
     text = _owner_message_text(base_dir, oid, mid)
-    if text is None or _normalize(quote) not in _normalize(text):
+    if text is None or _normalize(quote) not in _normalize(_sanitize_inline(text)):
         return 2, {"ok": False,
                    "error": "quote not found verbatim in owner message "
                             "(forwarded/via-bot/unknown never becomes memory)"}
@@ -218,51 +325,47 @@ def remember(payload, base_dir=BASE_DIR, memory_file=None, today=None):
         return 2, {"ok": False, "error": "memory file symlink refused"}
     today = today or time.strftime("%Y-%m-%d")
     entry = f"- [{today}, Telegram] {note} (the owner: «{quote}»)"
-    lock_path = path + ".lock"
-    with open(lock_path, "a+", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        try:
-            current = _read_nofollow(path)
-        except OSError:
-            if os.path.islink(path):
-                return 2, {"ok": False, "error": "memory file symlink refused"}
-            current = "# MEMORY.md\n"
-        norm_note = _normalize(note)
-        # Dedupe against existing bullet notes rather than arbitrary substrings
-        # (prevents short rules like "use persian" matching "never use persian").
-        existing_notes = []
-        for ln in current.splitlines():
-            s = ln.strip()
-            if s.startswith("- "):
-                body = s[2:]
-                if s.startswith("- [") and "] " in body:
-                    body = body.split("] ", 1)[1]
-                if " (the owner: «" in body:
-                    body = body.split(" (the owner: «", 1)[0]
-                existing_notes.append(_normalize(body))
-        if norm_note in existing_notes:
-            return 0, {"ok": True, "deduped": True}
-        sliced = _section_slice(current)
-        if sliced is not None:
-            head, sec_body, tail = sliced
-            entries = [ln for ln in sec_body.splitlines()
-                       if ln.startswith("- [")]
-            if len(entries) >= SECTION_MAX_ENTRIES:
-                return 1, {"ok": False, "error": "telegram memory section full"}
-            sec_combined = f"{entry}\n{sec_body.lstrip()}"
-            if tail:
-                if not sec_combined.endswith("\n"):
-                    sec_combined += "\n"
-                if not sec_combined.endswith("\n\n"):
-                    sec_combined += "\n"
-                updated = head + SECTION + "\n" + sec_combined + tail
+    try:
+        with _file_lock(path + ".lock"):
+            try:
+                current, _ = _read_nofollow(path)
+            except FileNotFoundError:
+                current = "# MEMORY.md\n"
+            except (OSError, ValueError):
+                # Never overwrite an unreadable/symlinked/oversized MEMORY.md.
+                return 2, {"ok": False, "error": "memory file unreadable, oversized, or symlink"}
+            norm_note = _normalize(note)
+            existing_notes = []
+            sec_slice = _section_slice(current, SECTION)
+            scan_text = sec_slice[1] if sec_slice is not None else current
+            for ln in scan_text.splitlines():
+                s = ln.strip()
+                if s.startswith("- "):
+                    body = s[2:]
+                    if s.startswith("- [") and "] " in body:
+                        body = body.split("] ", 1)[1]
+                    if " (the owner: «" in body:
+                        body = body.split(" (the owner: «", 1)[0]
+                    existing_notes.append(_normalize(body))
+            if norm_note in existing_notes:
+                return 0, {"ok": True, "deduped": True}
+            if sec_slice is not None:
+                head, sec_body, tail = sec_slice
+                entries = [ln for ln in sec_body.splitlines()
+                           if ln.startswith("- [")]
+                if len(entries) >= SECTION_MAX_ENTRIES:
+                    return 1, {"ok": False, "error": "telegram memory section full"}
+                sec_combined = f"{entry}\n{sec_body.lstrip()}"
+                if tail:
+                    sec_combined = sec_combined.rstrip("\n") + "\n\n"
+                    updated = head + SECTION + "\n" + sec_combined + tail
+                else:
+                    updated = head + SECTION + "\n" + sec_combined.rstrip("\n") + "\n"
             else:
-                updated = head + SECTION + "\n" + sec_combined
-            if not updated.endswith("\n"):
-                updated += "\n"
-        else:
-            updated = current.rstrip("\n") + f"\n\n{SECTION}\n{entry}\n"
-        _atomic_write_text(path, updated)
+                updated = current.rstrip("\n") + f"\n\n{SECTION}\n{entry}\n"
+            _atomic_write_text(path, updated)
+    except OSError:
+        return 2, {"ok": False, "error": "memory lock or write failed"}
     return 0, {"ok": True, "deduped": False, "entry": entry}
 
 
@@ -271,39 +374,35 @@ def install_policy(memory_file=None):
 
     This is Layer 2 defense after router.py's mechanical decline: even if an
     indirect terminal command bypasses router.py, every Muse worker sees this
-    rule in batch_context.shared_memory (pinned in digest()).
+    rule in batch_context.shared_memory (always pinned in digest()).
     """
     path = memory_file or os.path.join(HOME, "MEMORY.md")
     if os.path.islink(path):
         return 2, {"ok": False, "error": "memory file symlink refused"}
-    parent = os.path.dirname(os.path.abspath(path)) or "."
-    os.makedirs(parent, exist_ok=True)
-    lock_path = path + ".lock"
-    with open(lock_path, "a+", encoding="utf-8") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
-        if os.path.islink(path):
-            return 2, {"ok": False, "error": "memory file symlink refused"}
-        try:
-            current = _read_nofollow(path)
-        except FileNotFoundError:
-            current = "# MEMORY.md\n"
-        except OSError:
-            return 2, {"ok": False, "error": "memory file unreadable or symlink"}
-        sliced = _section_slice(current, POLICY_SECTION)
-        if sliced is not None:
-            head, sec_body, tail = sliced
-            if _normalize(DEFAULT_TERMINAL_POLICY) in _normalize(sec_body):
-                return 0, {"ok": True, "installed": False, "deduped": True, "path": path}
-            sec_combined = f"{DEFAULT_TERMINAL_POLICY}\n{sec_body.lstrip()}"
-            if tail:
-                if not sec_combined.endswith("\n\n"):
+    try:
+        with _file_lock(path + ".lock"):
+            try:
+                current, _ = _read_nofollow(path)
+            except FileNotFoundError:
+                current = "# MEMORY.md\n"
+            except (OSError, ValueError):
+                return 2, {"ok": False, "error": "memory file unreadable, oversized, or symlink"}
+            sliced = _section_slice(current, POLICY_SECTION)
+            if sliced is not None:
+                head, sec_body, tail = sliced
+                if _normalize(DEFAULT_TERMINAL_POLICY) in _normalize(sec_body):
+                    return 0, {"ok": True, "installed": False, "deduped": True, "path": path}
+                sec_combined = f"{DEFAULT_TERMINAL_POLICY}\n{sec_body.lstrip()}"
+                if tail:
                     sec_combined = sec_combined.rstrip("\n") + "\n\n"
-                updated = head + POLICY_SECTION + "\n" + sec_combined + tail
+                    updated = head + POLICY_SECTION + "\n" + sec_combined + tail
+                else:
+                    updated = head + POLICY_SECTION + "\n" + sec_combined.rstrip("\n") + "\n"
             else:
-                updated = head + POLICY_SECTION + "\n" + sec_combined.rstrip("\n") + "\n"
-        else:
-            updated = current.rstrip("\n") + f"\n\n{POLICY_SECTION}\n{DEFAULT_TERMINAL_POLICY}\n"
-        _atomic_write_text(path, updated)
+                updated = current.rstrip("\n") + f"\n\n{POLICY_SECTION}\n{DEFAULT_TERMINAL_POLICY}\n"
+            _atomic_write_text(path, updated)
+    except OSError:
+        return 2, {"ok": False, "error": "memory lock or write failed"}
     return 0, {"ok": True, "installed": True, "deduped": False, "path": path}
 
 
