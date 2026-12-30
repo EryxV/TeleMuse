@@ -55,7 +55,7 @@ TeleMuse رو از https://github.com/EryxV/TeleMuse نصب کن و دقیقاً
 
 > [!WARNING]
 > **هرگز توکن بات تلگرام را در چت نفرستید.** اگر لو رفت فوراً با `/revoke` در `@BotFather` باطلسش کنید.
-> هنگام نمایش درخواست مجوز برای **`telegram.org`** و **`api.telegram.org`**، **شخص کاربر** (نه ایجینت) باید گزینهٔ **"Always approve this site"** را انتخاب کند تا پل برای دریافت و ارسال پیام متوقف نشود.
+> هنگام نمایش درخواست مجوز برای **`telegram.org`** و **`api.telegram.org`**، **شخص کاربر** (نه ایجینت) باید گزینهٔ **"Always allow this site"** را انتخاب کند تا پل برای دریافت و ارسال پیام متوقف نشود.
 
 راهنمای کامل نصب/آپدیت/عیب‌یابی در [INSTALL_FOR_AGENT.md](INSTALL_FOR_AGENT.md) است.
 

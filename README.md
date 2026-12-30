@@ -54,7 +54,7 @@ Ask me for the Secure Vault token prompt at Step 5 (never ask for the token in c
 
 > [!WARNING]
 > **Never paste your Telegram bot token into chat.** If exposed, revoke it immediately with `/revoke` in `@BotFather`.
-> When Muse shows permission prompts for **`telegram.org`** or **`api.telegram.org`**, **you** (the user, not the agent) must select **"Always approve this site"** so the bridge isn't blocked waiting for approval.
+> When Muse shows permission prompts for **`telegram.org`** or **`api.telegram.org`**, **you** (the user, not the agent) must select **"Always allow this site"** so the bridge isn't blocked waiting for approval.
 
 See [INSTALL_FOR_AGENT.md](INSTALL_FOR_AGENT.md) for the complete install, update, and troubleshooting runbook.
 

@@ -232,7 +232,7 @@ chmod 700 ~/hooks/scripts/telegram-bridge.sh
    `~/hooks/definitions/telegram-bridge.json` (or via Muse's Hook manager).
 2. **User action required — Approve Telegram domains:** When Muse prompts for
    network/site permission, **the user** (never the agent) must click
-   **"Always approve this site"** for both **`telegram.org`** and
+   **"Always allow this site"** for both **`telegram.org`** and
    **`api.telegram.org`** so polling and Telegram requests don't pause for
    approval on every cycle. Keep purchases, payments, and unrelated external
    actions as per-action approvals.
