@@ -2226,9 +2226,18 @@ def main():
                 {"command": "stop", "description": "توقف پاسخ در حال آماده‌سازی"},
                 {"command": "help", "description": "راهنمای دستورها"},
             ]
-        result = call("setMyCommands", {"commands": cmds})
+        # Clear global and group scopes so the command menu only appears in
+        # the owner's private DM (DM-only privacy).
+        call("deleteMyCommands", {"scope": {"type": "default"}})
+        call("deleteMyCommands", {"scope": {"type": "all_group_chats"}})
+        result = call("setMyCommands", {
+            "commands": cmds,
+            "scope": {"type": "chat", "chat_id": owner_id()},
+        })
     elif args.command == "get-commands":
-        result = call("getMyCommands")
+        result = call("getMyCommands", {
+            "scope": {"type": "chat", "chat_id": owner_id()},
+        })
     elif args.command == "is-group-admin":
         print("error: disabled in DM-only mode", file=sys.stderr); sys.exit(2)
     else:
