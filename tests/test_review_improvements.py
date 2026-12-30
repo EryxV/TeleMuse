@@ -1477,14 +1477,17 @@ class NewBridgeFeatures(unittest.TestCase):
         self.assertIn("watchdog cron stale", doc_p.stdout)
         self.assertNotIn("transcribe.py", doc_p.stdout)
 
-        # 5. Voice transcription module is cleanly removed and struck through in docs.
+        # 5. Voice transcription module is cleanly removed (absent from READMEs).
         self.assertFalse((ROOT / "bin/transcribe.py").exists())
         self.assertFalse((ROOT / "tests/test_transcribe.py").exists())
         cfg_tpl = json.loads((ROOT / "config.template.json").read_text(encoding="utf-8"))
         self.assertNotIn("stt", cfg_tpl)
+        for doc_name in ("README.md", "README.fa.md"):
+            txt = (ROOT / doc_name).read_text(encoding="utf-8")
+            self.assertNotIn("transcribe.py", txt)
+            self.assertNotIn("enable_voice_stt", txt)
+            self.assertNotIn("stt.enabled", txt)
         for doc_name, marker in (
-            ("README.md", "Temporarily removed"),
-            ("README.fa.md", "موقتاً حذف شد"),
             ("MEDIA_RECIPES.md", "موقتاً حذف شد"),
             ("INSTALL_FOR_AGENT.md", "موقتاً حذف شد"),
         ):

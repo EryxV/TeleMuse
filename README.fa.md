@@ -4,6 +4,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/EryxV/TeleMuse/actions/workflows/ci.yml/badge.svg)](https://github.com/EryxV/TeleMuse/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/EryxV/TeleMuse)](https://github.com/EryxV/TeleMuse/releases/tag/v1.0.0)
 [![Security: DM-only](https://img.shields.io/badge/access-owner%20DM--only-2ea44f.svg)](#مدل-امنیتی)
 
 [English Docs](README.md) · [راهنمای نصب ایجینت](INSTALL_FOR_AGENT.md) · [دستورهای رسانه](MEDIA_RECIPES.md) · [مشخصات کانکتور](custom-connectors/custom.telegram-bot/CONNECTOR.md)
@@ -12,9 +13,6 @@ TeleMuse بات خصوصی تلگرام شما را داخل VM میوز و فق
 
 > [!IMPORTANT]
 > TeleMuse عمداً **تک‌مالک، فقط چت خصوصی (DM-only) و fail-closed** است. گروه‌ها، افراد غریبه، پیام‌های ویرایش‌شده و threadها در سطح طراحی رد می‌شوند.
-
-> [!NOTE]
-> ~~**بخش رونویسی ویس (نوشته‌شده با AI — اختیاری):** `bin/transcribe.py` و `tests/test_transcribe.py`~~ — **موقتاً حذف شد:** به‌دلیل به‌صرفه‌نبودن مصرف رم و فضا برای `faster-whisper` و مدل CTranslate2 روی VM میوز (و اینکه `ffmpeg` به‌تنهایی گفتار را به متن تبدیل نمی‌کند)، بخش ترنسکرایب موقتاً به‌طور کامل از پروژه حذف شد. پیام‌های صوتی همچنان به‌صورت امن دانلود می‌شوند و بدون حدس‌زدن متن، با مدت‌زمان صادقانه پاسخ می‌گیرند.
 
 ## ویژگی‌های کلیدی
 
@@ -175,7 +173,6 @@ rm ~/workspace/telegram-bridge/queue/bridge.stop
 | `bin/media-fetch.py` | دانلود جریانی و اعتبارسنجی‌شدهٔ رسانه + ایندکس `media-index.json` |
 | `bin/media-frames.py` | استخراج امن فریم با `ffprobe`/`ffmpeg` (`-protocol_whitelist file`) |
 | `bin/doc-extract.py` | استخراج محدود متن اسناد (`txt`, `md`, `csv`, `json`, `rtf`, `pdf`, `docx`, `xlsx`, `pptx`, `odt`, `epub`) |
-| ~~`bin/transcribe.py`~~ | ~~واسط فقط‌میوزی ویس/صدا~~ — **موقتاً حذف شد** |
 | `bin/reactions.py` | انتخاب ری‌اکشن زمینه‌ای فارسی/انگلیسی (مرزبندی کلمه در ست ۷۳ ایموجی) |
 | `bin/status.py` | ری‌اکشن و تایپینگ فوری (`acks.json`) و راه‌اندازی `typing_keeper.py` |
 | `bin/typing_keeper.py` | تایپینگ پیوسته با فراخوانی درون‌پروسه‌ای keep-alive و قفل `flock` |
@@ -203,7 +200,6 @@ rm ~/workspace/telegram-bridge/queue/bridge.stop
 - `companions.reclaim_secs`: مهلت timeout پردازش یک بچ گیرکرده (`60` تا `600` ثانیه، پیش‌فرض `300`). بچ سمی بعد از اولین timeout دیگر پیام‌های جدیدتر را قفل نمی‌کند و حداکثر پس از ۲ تلاش timeout به `DEAD_LETTER` می‌رود.
 - `companions.inbound_debounce_secs`: پنجرهٔ ادغام پیام‌های متنی/وویس پشت‌سرهم (`0` تا `5` ثانیه، پیش‌فرض قالب `2`)
 - `companions.warm_enabled` / `warm_idle_secs` / `warm_total_secs`: حالت اختیاری worker گرم (پیش‌فرض `false`، `45s` بیکاری / `180s` کل)
-- ~~`stt.enabled` / `language` / `muse_script` / `model_dir` / `muse_pass_language`~~ — **موقتاً حذف شد** (بخش ترنسکرایب از کانفیگ و کد حذف شده است).
 
 ## تست آفلاین
 

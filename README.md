@@ -4,6 +4,7 @@
 
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 [![CI](https://github.com/EryxV/TeleMuse/actions/workflows/ci.yml/badge.svg)](https://github.com/EryxV/TeleMuse/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/EryxV/TeleMuse)](https://github.com/EryxV/TeleMuse/releases/tag/v1.0.0)
 [![Security: DM-only](https://img.shields.io/badge/access-owner%20DM--only-2ea44f.svg)](#security-model)
 
 [مستندات فارسی (Persian)](README.fa.md) · [Agent Install Guide](INSTALL_FOR_AGENT.md) · [Media Recipes](MEDIA_RECIPES.md) · [Connector Spec](custom-connectors/custom.telegram-bot/CONNECTOR.md)
@@ -12,9 +13,6 @@ TeleMuse connects your private Telegram bot to your Muse agent inside the Muse V
 
 > [!IMPORTANT]
 > TeleMuse is intentionally **single-owner, private-DM, and fail-closed**. Groups, strangers, edited messages, and threads are dropped by design.
-
-> [!NOTE]
-> ~~**Voice Transcription (AI-Authored, 100% Opt-In):** `bin/transcribe.py` and `tests/test_transcribe.py`~~ — **Temporarily removed:** local Whisper voice transcription was removed because running `faster-whisper` + a CTranslate2 model is not practical on RAM-constrained Muse VMs (and `ffmpeg` alone cannot convert speech to text). Inbound voice/audio messages are still downloaded safely and acknowledged honestly with their duration without inventing a transcript.
 
 ## Key Features
 
@@ -176,7 +174,6 @@ Media/document pipelines (`media-fetch.py`, `media-frames.py`, `doc-extract.py`,
 | `bin/media-fetch.py` | Streamed, magic-byte-validated inbound media fetcher + `media-index.json` lookup |
 | `bin/media-frames.py` | Safe `ffprobe`/`ffmpeg` (`-protocol_whitelist file`) frame extractor for video/GIF/video stickers |
 | `bin/doc-extract.py` | Bounded document text extractor (`txt`, `md`, `csv`, `json`, `rtf`, `pdf`, `docx`, `xlsx`, `pptx`, `odt`, `epub`) |
-| ~~`bin/transcribe.py`~~ | ~~Muse-only voice/audio wrapper~~ — **Temporarily removed** |
 | `bin/reactions.py` | Word-boundary Persian/English contextual reaction selector (Bot API 73-emoji set) |
 | `bin/status.py` | Immediate contextual reaction + typing ack (`acks.json`) and typing-keeper launcher |
 | `bin/typing_keeper.py` | Continuous typing indicator with in-process keep-alive helper calls and `flock` guard |
@@ -206,7 +203,6 @@ Key fields in `config.json` (mode `0600`):
 - `companions.reclaim_secs`: Processing timeout before reclaiming a stuck batch (`60`–`600`s, default `300`). Timed-out poison batches stop blocking newer messages in the same chat during cooldown and dead-letter after at most 2 timeout attempts.
 - `companions.inbound_debounce_secs`: Text/voice burst coalesce window (`0`–`5`s, template default `2`).
 - `companions.warm_enabled` / `warm_idle_secs` / `warm_total_secs`: Optional warm-worker mode (default `false`, `45s` idle / `180s` total).
-- ~~`stt.enabled` / `language` / `muse_script` / `model_dir` / `muse_pass_language`~~ — **Temporarily removed** (voice transcription removed from config and codebase).
 
 ## Testing
 
