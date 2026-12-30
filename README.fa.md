@@ -226,9 +226,12 @@ python3 -m unittest discover -s tests -v
 
 با تشکر ویژه از نویسندگان و پروژه‌های متن‌بازی که الهام‌بخش و پشتوانهٔ شکل‌گیری TeleMuse بودند:
 
-- [z1010223zero-pixel/telegram-muse-bridge](https://github.com/z1010223zero-pixel/telegram-muse-bridge) — به‌خاطر پایه و هستهٔ اولیهٔ پروژه (`v3.6.5`، MIT).
+- [z1010223zero-pixel/telegram-muse-bridge](https://github.com/z1010223zero-pixel/telegram-muse-bridge) — به‌خاطر پایه و هستهٔ اولیهٔ پروژه (`v3.6.5`، MIT) و بهبودهای مستمر پایداری.
 - [morinohikari/telegram-muse-bridge](https://github.com/morinohikari/telegram-muse-bridge) — به‌خاطر رویکردهای دقیق در پایداری و مقاوم‌سازی.
 - [twiceyuan/muse-telegram-connector](https://github.com/twiceyuan/muse-telegram-connector) — به‌خاطر ایده‌های تمیز و کاربردی.
+- [Yarumin/nodbird](https://github.com/Yarumin/nodbird) — به‌خاطر ایده‌های خوب در تعامل و ری‌اکشن.
+- [hossein-bozorg-zadeh/telegram-muse-bridge](https://github.com/hossein-bozorg-zadeh/telegram-muse-bridge) — به‌خاطر ایده‌های تجربهٔ کاربری دستورات مالک.
+- [sinahosa/muse-telegram-bridge](https://github.com/sinahosa/muse-telegram-bridge) — به‌خاطر ایده‌های تمیز در دستورات بدون توکن و پایداری.
 - جامعهٔ میوز و ایده‌پردازان الگوهای AZiPA و SPARKY.
 
 متن کامل مجوز MIT بالادستی در [NOTICE](NOTICE) حفظ شده و TeleMuse با مجوز [Apache-2.0](LICENSE) منتشر می‌شود.

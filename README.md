@@ -233,9 +233,12 @@ Whoever controls your Telegram account is treated as you. Enable Telegram two-st
 
 Special thanks to the open-source authors and projects whose work inspired and helped shape TeleMuse:
 
-- [z1010223zero-pixel/telegram-muse-bridge](https://github.com/z1010223zero-pixel/telegram-muse-bridge) — for the original foundation (`v3.6.5`, MIT).
+- [z1010223zero-pixel/telegram-muse-bridge](https://github.com/z1010223zero-pixel/telegram-muse-bridge) — for the original foundation (`v3.6.5`, MIT) and ongoing reliability fixes.
 - [morinohikari/telegram-muse-bridge](https://github.com/morinohikari/telegram-muse-bridge) — for thoughtful reliability and hardening work.
 - [twiceyuan/muse-telegram-connector](https://github.com/twiceyuan/muse-telegram-connector) — for clean companion and usability ideas.
+- [Yarumin/nodbird](https://github.com/Yarumin/nodbird) — for thoughtful interaction and reaction ideas.
+- [hossein-bozorg-zadeh/telegram-muse-bridge](https://github.com/hossein-bozorg-zadeh/telegram-muse-bridge) — for owner-command UX inspiration.
+- [sinahosa/muse-telegram-bridge](https://github.com/sinahosa/muse-telegram-bridge) — for clean zero-token command and reliability ideas.
 - The Muse community behind the AZiPA and SPARKY patterns.
 
 Upstream MIT attribution is preserved in [NOTICE](NOTICE). TeleMuse is licensed under [Apache-2.0](LICENSE).
