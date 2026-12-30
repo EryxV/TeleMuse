@@ -1,5 +1,6 @@
 {
   "bot_username": "",
+  "language": null,
   "response_prefix": "",
   "features": {
     "ack_reactions": true,

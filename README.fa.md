@@ -84,6 +84,8 @@ flowchart TD
 
 | دستور | عملکرد |
 |---|---|
+| `/start` | خوش‌آمدگویی و انتخابگر دکمه‌ای زبان (فارسی / English) |
+| `/lang [fa\|en]` | تغییر زبان با دستور یا دکمهٔ شیشه‌ای (همراه با همگام‌سازی منوی بات) |
 | `/ping` | بررسی سرعت و زنده‌بودن پل |
 | `/status` | تعداد پیام‌های صف، وضعیت `warm`، `dead-letter` و `bridge.stop` |
 | `/health` | وضعیت heartbeat، واچ‌داگ و تفکیک تأخیر مدل از مکانیکی |
@@ -165,7 +167,8 @@ rm ~/workspace/telegram-bridge/queue/bridge.stop
 | `bin/router.py` | روتر DM-only (`DROP` / `MECHANICAL` شامل `decline_system` / `WAKE`)، اعتبارسنجی callback و ثبت هم‌زمان `/stop` |
 | `bin/queue_store.py` | صف اتمیک و مرتب (`flock`، `fsync`، `lease_epoch`، retry، dead-letter و debounce) |
 | `bin/reply.py` | ارسال یک‌مرحله‌ای تک‌پیام و چندپاسخی اتمیک (`--replies-json-stdin`) |
-| `bin/mechanical.py` | پاسخ فوری `/ping`، `/status`، `/health`، `/memory`، `/stop`، `/help` و خروجی فایل |
+| `bin/i18n.py` | کاتالوگ دو‌زبانه (`fa` / `en`)، قالب‌بندها و ذخیرهٔ اتمیک `state/prefs.json` |
+| `bin/mechanical.py` | پاسخ فوری `/start`، `/lang`، `/ping`، `/status`، `/health`، `/memory`، `/stop`، `/help` و خروجی فایل |
 | `bin/batch_context.py` | ساخت کانتکست گفتگو و digest سقف‌دار `~/MEMORY.md` |
 | `bin/memory_bridge.py` | ثبت اعتبارسنجی‌شدهٔ قوانین جدید در `~/MEMORY.md` (`## Learned via Telegram`) |
 | `bin/record-state.py` | ثبت وضعیت چت، dedupe نوبت‌ها، `transcript.md` اختیاری، آرشیو و جمع‌بندی |
@@ -191,6 +194,7 @@ rm ~/workspace/telegram-bridge/queue/bridge.stop
 ## تنظیمات اصلی (`config.json` با پرمیشن `0600`)
 
 - `bot_username`: یوزرنیم بات بدون `@`
+- `language`: زبان پیش‌فرض پاسخ (`"fa"`، `"en"` یا `null` برای پرسش هنگام `/start`)
 - `timezone`: تایم‌زون IANA اختیاری (پیش‌فرض `Asia/Tehran`)
 - `features.rtl_wrap`: اختیاری (`false`/`true`، پیش‌فرض `false`) برای پیشوندگذاری خطوط فارسی خارج از بلاک کد با `U+200F`
 - `security.dm_only`: باید `true` بماند

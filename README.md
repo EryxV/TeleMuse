@@ -85,6 +85,8 @@ Polling and wake-up take roughly `0–1.5s`; a cold worker reply has a floor of 
 
 | Command | Action |
 |---|---|
+| `/start` | Welcome message and interactive Persian/English language picker |
+| `/lang [fa\|en]` | Switch language anytime via command or inline buttons (also syncs bot menu) |
 | `/ping` | Quick liveness and latency check |
 | `/status` | Queue counts, active processing age, `warm`, `dead-letter`, and `bridge.stop` state |
 | `/health` | Heartbeat, watchdog freshness, and separated model vs. mechanical latency metrics |
@@ -166,7 +168,8 @@ Media/document pipelines (`media-fetch.py`, `media-frames.py`, `doc-extract.py`,
 | `bin/router.py` | Fail-closed DM-only classifier (`DROP` / `MECHANICAL` incl. `decline_system` / `WAKE`), callback validation, synchronous `/stop` marker |
 | `bin/queue_store.py` | Atomic ordered JSON queue (`flock`, `fsync`, `lease_epoch`, retries, dead-lettering, text-burst debouncing) |
 | `bin/reply.py` | One-step single and atomic multi-reply (`--replies-json-stdin`) worker reply handler |
-| `bin/mechanical.py` | Zero-token handler for `/ping`, `/status`, `/health`, `/memory`, `/stop`, `/help`, and file exports |
+| `bin/i18n.py` | Bilingual (`fa` / `en`) message catalog, formatters, and atomic `state/prefs.json` store |
+| `bin/mechanical.py` | Zero-token handler for `/start`, `/lang`, `/ping`, `/status`, `/health`, `/memory`, `/stop`, `/help`, and file exports |
 | `bin/batch_context.py` | Per-chat recent turn context + capped `~/MEMORY.md` digest builder |
 | `bin/memory_bridge.py` | Validated, quote-checked write-back into `~/MEMORY.md` (`## Learned via Telegram`) |
 | `bin/record-state.py` | Per-chat state, turn deduplication, optional `transcript.md`, archive/reset, and conclusion recorder |
@@ -194,6 +197,7 @@ Media/document pipelines (`media-fetch.py`, `media-frames.py`, `doc-extract.py`,
 Key fields in `config.json` (mode `0600`):
 
 - `bot_username`: Bot handle without `@`.
+- `language`: Optional default response language (`"fa"`, `"en"`, or `null` to prompt on `/start`).
 - `timezone`: Optional IANA timezone (defaults to `Asia/Tehran` if omitted).
 - `features.rtl_wrap`: Optional `true`/`false` (default `false`) to prefix RTL prose lines (outside code fences) with `U+200F` in `send-message`.
 - `security.dm_only`: Must remain `true`.

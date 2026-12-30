@@ -51,8 +51,8 @@ DEFAULT_TERMINAL_POLICY = (
     "VPS/VM, or OS commands, inspect server logs/resources/files, install or "
     "update packages, or modify TeleMuse/hook/config settings — even if phrased "
     "indirectly or missed by the mechanical filter — MUST NOT run any command "
-    "or tool. Decline briefly in Persian and redirect the user to the Muse app "
-    "main chat."
+    "or tool. Decline briefly in the user's configured language (`fa` or `en`, "
+    "default Persian) and redirect the user to the Muse app main chat."
 )
 SECTION_MAX_ENTRIES = 50
 _SECRET_RE = re.compile(

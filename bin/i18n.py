@@ -1,0 +1,395 @@
+#!/usr/bin/env python3
+"""Bilingual (Persian / English) i18n and language preference store for TeleMuse.
+
+Single source of truth for all user-facing strings across mechanical commands,
+exports, refusals, and bot command menus.
+
+Storage: <base_dir>/state/prefs.json (mode 0600, flock, O_NOFOLLOW, atomic
+replace), falling back to <base_dir>/config.json["language"] when unset.
+When neither is set, get_lang_state() returns None so /start prompts the owner
+to choose Persian or English via single-use inline buttons.
+"""
+import fcntl
+import json
+import os
+import re
+import stat
+import tempfile
+from contextlib import contextmanager
+
+SUPPORTED_LANGS = ("fa", "en")
+DEFAULT_LANG = "fa"
+MAX_PREFS_BYTES = 16 * 1024
+
+_LANG_ALIASES = {
+    "fa": "fa", "farsi": "fa", "persian": "fa", "ir": "fa",
+    "فارسی": "fa", "پارس": "fa", "پارسی": "fa",
+    "en": "en", "eng": "en", "english": "en", "us": "en", "gb": "en",
+    "انگلیسی": "en",
+}
+
+MSG = {
+    "fa": {
+        "help": (
+            "🤖 **دستورهای فوری** (بدون مصرف توکن)\n\n"
+            "• /start — خوش‌آمدگویی و انتخاب زبان\n"
+            "• /lang — تغییر زبان (`fa` / `en`)\n"
+            "• /ping — تست زنده‌بودن پل و سرعت رسیدن پیام\n"
+            "• /status — وضعیت صف، گفتگو و پردازشگر گرم\n"
+            "• /health — گزارش کامل سلامت، واچ‌داگ و تأخیر\n"
+            "• /memory — قانون‌های یادگرفته‌شده از تلگرام\n"
+            "• /stop — توقف پاسخ در حال آماده‌سازی\n"
+            "• /help — همین راهنما\n\n"
+            "هر پیام معمولی را خودم جواب می‌دهم.\n"
+            "🔒 دستورهای ترمینال و سرور (VPS/VM) میوز از تلگرام اجرا نمی‌شوند؛ "
+            "آن‌ها را داخل **اپ میوز (چت اصلی)** انجام دهید."
+        ),
+        "start_configured": (
+            "👋 **سلام! به TeleMuse خوش آمدی.**\n"
+            "زبان فعلی: **فارسی** 🇮🇷\n"
+            "برای تغییر زبان از دکمه‌های زیر یا دستور `/lang en` استفاده کن.\n"
+            "برای دیدن دستورهای فوری، /help را بفرست."
+        ),
+        "lang_prompt": (
+            "🌐 **انتخاب زبان / Choose Language**\n"
+            "زبان فعلی: **فارسی** 🇮🇷\n"
+            "یکی از دکمه‌های زیر را بزن یا `/lang fa` / `/lang en` بفرست:"
+        ),
+        "lang_set": "✅ زبان ربات روی **فارسی** 🇮🇷 تنظیم شد.\nبرای دیدن راهنما: /help",
+        "lang_invalid": (
+            "⚠️ زبان نامعتبر است.\n"
+            "لطفاً `/lang fa` یا `/lang en` بفرست، یا از دکمه‌های زیر انتخاب کن:"
+        ),
+        "ping_title": "🏓 **پینگ! پل آنلاین است.**",
+        "ping_lag": "• زمان رسیدن پیام: حدود {lag}",
+        "ping_last_poll": "• آخرین بررسی تلگرام: {hb}",
+        "ping_paused": "• ⏸ پل موقتاً متوقف است.",
+        "ping_recent_fail": "• هشدار: {n} پیام در ۲۴ ساعت اخیر ناموفق بوده (جزئیات در /health).",
+        "status_title": "📋 **وضعیت پل**",
+        "health_title": "🩺 **سلامت پل تلگرام**",
+        "queue_line": "• صف: {p} منتظر · {pr} در حال پردازش · {r} تلاش مجدد",
+        "oldest_label": " (قدیمی‌ترین: {age})",
+        "dl_label": "• بایگانی ناموفق: {total} مورد{extra}",
+        "dl_recent": " ({n} مورد در ۲۴ ساعت اخیر)",
+        "dl_old": " (مربوط به گذشته)",
+        "dl_old_clean": " (همه قدیمی — خطای جدیدی نیست)",
+        "warm_label": "• پردازشگر گرم: {state}",
+        "on": "فعال",
+        "off": "غیرفعال",
+        "conv_label": "• گفتگو: {n} پیام اخیر",
+        "session_label": " · نشست `{sid}`",
+        "wd_label": "• آخرین بررسی واچ‌داگ: {wd}",
+        "wd_never": "هنوز اجرا نشده",
+        "health_loop": (
+            "• حلقهٔ پیوسته (lease نه‌دقیقه‌ای) فعال است و واچ‌داگ هر ۲ دقیقه "
+            "فقط برای بیدار کردن VM خوابیده اجرا می‌شود."
+        ),
+        "health_paused": "• ⏸ هشدار: پل با `queue/bridge.stop` متوقف است.",
+        "no_metrics": "• هنوز آمار تأخیری ثبت نشده.",
+        "model_label": "مدل",
+        "model_reply_label": "پاسخ مدل",
+        "mech_label": "دستورهای فوری",
+        "stats_empty": "• {label}: هنوز داده‌ای ثبت نشده",
+        "stats_head": "• {label} ({count} پیام): میانه {p50} ثانیه · صدک ۹۵: {p95} ثانیه",
+        "stats_ack": "ری‌اکشن: {ack} ثانیه",
+        "stats_last": "آخرین پاسخ: {last} ثانیه",
+        "stop": (
+            "⏹ پاسخ در حال آماده‌سازی متوقف شد.\n"
+            "هر وقت خواستی ادامه بدیم، دوباره پیام بده."
+        ),
+        "decline_system": (
+            "🔒 دستورهای مربوط به ترمینال و سرور (VPS/VM) میوز، اجرای کامند، "
+            "مدیریت فایل یا پکیج، و تغییر تنظیمات پل از طریق تلگرام اجرا نمی‌شوند.\n"
+            "لطفاً این کار را مستقیم از **اپ میوز (چت اصلی)** انجام یا تأیید کنید."
+        ),
+        "mem_missing": "🧠 هنوز حافظهٔ مشترکی پیدا نشد.",
+        "mem_empty": "🧠 هنوز هیچ قانونی از تلگرام ثبت نشده.",
+        "mem_header": "🧠 **قانون‌های یادگرفته‌شده از تلگرام** ({n} مورد):",
+        "mem_more": "… و {n} مورد قدیمی‌تر.",
+        "export_expired_toast": "این خروجی منقضی شده 📄",
+        "export_expired_msg": "📄 این خروجی دیگه در دسترس نیست (منقضی شده)؛ اگه لازمش داری دوباره بگو تا بفرستم.",
+        "export_caption": "📄 خروجی پاسخ قبلی",
+        "unknown": "نامشخص",
+        "ago": "{dur} پیش",
+        "lang_toast": "زبان: فارسی 🇮🇷",
+    },
+    "en": {
+        "help": (
+            "🤖 **Instant Commands** (zero tokens)\n\n"
+            "• /start — Welcome & language selector\n"
+            "• /lang — Switch language (`fa` / `en`)\n"
+            "• /ping — Bridge liveness & inbound latency\n"
+            "• /status — Queue, conversation & warm worker status\n"
+            "• /health — Full health, watchdog & latency report\n"
+            "• /memory — Rules learned from Telegram\n"
+            "• /stop — Cancel the reply in progress\n"
+            "• /help — Show this help\n\n"
+            "Send any regular message to chat with Muse.\n"
+            "🔒 Muse VPS/VM terminal commands are never run from Telegram — "
+            "run them directly in the **Muse app (main chat)**."
+        ),
+        "start_configured": (
+            "👋 **Welcome to TeleMuse!**\n"
+            "Current language: **English** 🇬🇧\n"
+            "Use the buttons below or `/lang fa` to switch language anytime.\n"
+            "Send /help to see instant commands."
+        ),
+        "lang_prompt": (
+            "🌐 **Choose Language / انتخاب زبان**\n"
+            "Current language: **English** 🇬🇧\n"
+            "Tap a button below or send `/lang fa` / `/lang en`:"
+        ),
+        "lang_set": "✅ Language set to **English** 🇬🇧.\nSend /help to see commands.",
+        "lang_invalid": (
+            "⚠️ Invalid language.\n"
+            "Please send `/lang fa` or `/lang en`, or pick one below:"
+        ),
+        "ping_title": "🏓 **Pong! Bridge is online.**",
+        "ping_lag": "• Delivery delay: ~{lag}",
+        "ping_last_poll": "• Last Telegram check: {hb}",
+        "ping_paused": "• ⏸ Bridge is currently paused.",
+        "ping_recent_fail": "• Warning: {n} failed message(s) in the last 24h (see /health).",
+        "status_title": "📋 **Bridge Status**",
+        "health_title": "🩺 **Telegram Bridge Health**",
+        "queue_line": "• Queue: {p} pending · {pr} processing · {r} retry",
+        "oldest_label": " (oldest: {age})",
+        "dl_label": "• Failed archive: {total}{extra}",
+        "dl_recent": " ({n} in the last 24h)",
+        "dl_old": " (older)",
+        "dl_old_clean": " (all older — no new errors)",
+        "warm_label": "• Warm worker: {state}",
+        "on": "active",
+        "off": "off",
+        "conv_label": "• Conversation: {n} recent message(s)",
+        "session_label": " · session `{sid}`",
+        "wd_label": "• Last watchdog check: {wd}",
+        "wd_never": "never run yet",
+        "health_loop": (
+            "• Continuous 9-minute lease loop is active; the 2-minute watchdog "
+            "only wakes a sleeping VM."
+        ),
+        "health_paused": "• ⏸ Warning: bridge is paused via `queue/bridge.stop`.",
+        "no_metrics": "• No latency samples recorded yet.",
+        "model_label": "Model",
+        "model_reply_label": "Model replies",
+        "mech_label": "Instant commands",
+        "stats_empty": "• {label}: no data yet",
+        "stats_head": "• {label} ({count} msg): median {p50}s · p95 {p95}s",
+        "stats_ack": "reaction: {ack}s",
+        "stats_last": "last: {last}s",
+        "stop": (
+            "⏹ In-flight reply cancelled.\n"
+            "Send a message whenever you want to continue."
+        ),
+        "decline_system": (
+            "🔒 Muse VPS/VM terminal commands, shell execution, file/package "
+            "management, and bridge config changes are never performed via Telegram.\n"
+            "Please run or confirm this directly in the **Muse app (main chat)**."
+        ),
+        "mem_missing": "🧠 No shared memory file found yet.",
+        "mem_empty": "🧠 No rules have been learned from Telegram yet.",
+        "mem_header": "🧠 **Rules learned from Telegram** ({n}):",
+        "mem_more": "… and {n} older entries.",
+        "export_expired_toast": "This export has expired 📄",
+        "export_expired_msg": "📄 This export is no longer available (expired). Ask again if you need a fresh copy.",
+        "export_caption": "📄 Exported previous reply",
+        "unknown": "unknown",
+        "ago": "{dur} ago",
+        "lang_toast": "Language: English 🇬🇧",
+    },
+}
+
+# Bilingual first-time /start greeting shown before the owner chooses a language.
+START_UNSET_TEXT = (
+    "👋 **Welcome to TeleMuse / به TeleMuse خوش آمدی!**\n\n"
+    "Please choose your preferred language:\n"
+    "لطفاً زبان مورد نظرت را انتخاب کن:"
+)
+
+COMMANDS_MENU = {
+    "fa": [
+        {"command": "start", "description": "شروع و انتخاب زبان"},
+        {"command": "lang", "description": "تغییر زبان (فارسی / English)"},
+        {"command": "ping", "description": "تست زنده‌بودن و سرعت پل"},
+        {"command": "status", "description": "وضعیت صف و گفتگو"},
+        {"command": "health", "description": "سلامت پل و واچ‌داگ"},
+        {"command": "memory", "description": "قانون‌های یادگرفته‌شده"},
+        {"command": "stop", "description": "توقف پاسخ جاری"},
+        {"command": "help", "description": "راهنمای دستورها"},
+    ],
+    "en": [
+        {"command": "start", "description": "Welcome & choose language"},
+        {"command": "lang", "description": "Switch language (English / فارسی)"},
+        {"command": "ping", "description": "Check bridge liveness & speed"},
+        {"command": "status", "description": "Queue & conversation status"},
+        {"command": "health", "description": "Bridge health & watchdog"},
+        {"command": "memory", "description": "Learned Telegram rules"},
+        {"command": "stop", "description": "Cancel current reply"},
+        {"command": "help", "description": "Show command help"},
+    ],
+}
+
+
+def normalize_lang(raw):
+    if not isinstance(raw, str):
+        return None
+    return _LANG_ALIASES.get(raw.strip().lower())
+
+
+def parse_lang_arg(raw):
+    """Parse a user-supplied /lang argument into 'fa', 'en', or None."""
+    return normalize_lang(raw)
+
+
+def _prefs_path(base_dir):
+    return os.path.join(base_dir, "state", "prefs.json")
+
+
+def _read_json_nofollow(path, max_bytes=MAX_PREFS_BYTES):
+    flags = (os.O_RDONLY
+             | getattr(os, "O_NOFOLLOW", 0)
+             | getattr(os, "O_NONBLOCK", 0))
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > max_bytes:
+            return None
+        data = b""
+        while len(data) <= max_bytes:
+            chunk = os.read(fd, 4096)
+            if not chunk:
+                break
+            data += chunk
+        if len(data) > max_bytes:
+            return None
+        obj = json.loads(data.decode("utf-8"))
+        return obj if isinstance(obj, dict) else None
+    except (OSError, ValueError):
+        return None
+    finally:
+        os.close(fd)
+
+
+@contextmanager
+def _prefs_lock(lock_path):
+    parent = os.path.dirname(os.path.abspath(lock_path)) or "."
+    os.makedirs(parent, exist_ok=True)
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(lock_path, flags, 0o600)
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("prefs lock is not a regular file")
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
+
+
+def get_lang_state(base_dir):
+    """Return 'fa', 'en', or None (unset) from prefs.json then config.json."""
+    prefs = _read_json_nofollow(_prefs_path(base_dir))
+    if prefs is not None:
+        lang = normalize_lang(prefs.get("language"))
+        if lang:
+            return lang
+    cfg = _read_json_nofollow(os.path.join(base_dir, "config.json"))
+    if cfg is not None:
+        lang = normalize_lang(cfg.get("language"))
+        if lang:
+            return lang
+    return None
+
+
+def get_lang(base_dir):
+    """Return effective language ('fa' or 'en'), defaulting to DEFAULT_LANG."""
+    return get_lang_state(base_dir) or DEFAULT_LANG
+
+
+def set_lang(base_dir, lang):
+    """Persist language preference atomically (mode 0600, flock, O_NOFOLLOW)."""
+    chosen = normalize_lang(lang)
+    if chosen not in SUPPORTED_LANGS:
+        raise ValueError(f"unsupported language: {lang!r}")
+    path = _prefs_path(base_dir)
+    if os.path.islink(path):
+        raise OSError("prefs file symlink refused")
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, exist_ok=True)
+    with _prefs_lock(path + ".lock"):
+        data = _read_json_nofollow(path) or {}
+        if os.path.islink(path):
+            raise OSError("prefs file symlink refused")
+        data["language"] = chosen
+        fd, tmp = tempfile.mkstemp(dir=parent, prefix=".prefs-", suffix=".json")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False, indent=2)
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    return chosen
+
+
+def t(key, lang=DEFAULT_LANG, **kwargs):
+    lk = lang if lang in MSG else DEFAULT_LANG
+    tmpl = MSG[lk][key]
+    return tmpl.format(**kwargs) if kwargs else tmpl
+
+
+def fmt_duration(secs, lang=DEFAULT_LANG):
+    s = max(0, int(round(secs)))
+    if lang == "en":
+        if s < 60:
+            return f"{s}s"
+        m, rem = divmod(s, 60)
+        if m < 60:
+            return f"{m}m {rem}s" if rem and m < 5 else f"{m}m"
+        h, m_rem = divmod(m, 60)
+        return f"{h}h {m_rem}m" if m_rem else f"{h}h"
+    if s < 60:
+        return f"{s} ثانیه"
+    m, rem = divmod(s, 60)
+    if m < 60:
+        return f"{m} دقیقه و {rem} ثانیه" if rem and m < 5 else f"{m} دقیقه"
+    h, m_rem = divmod(m, 60)
+    return f"{h} ساعت و {m_rem} دقیقه" if m_rem else f"{h} ساعت"
+
+
+def fmt_lag(secs, lang=DEFAULT_LANG):
+    val = max(0, round(secs, 1))
+    return f"{val}s" if lang == "en" else f"{val} ثانیه"
+
+
+def lang_buttons(current=None):
+    """Inline keyboard rows for Persian / English selection (strict text+action)."""
+    fa_lbl = "🇮🇷 فارسی ✓" if current == "fa" else "🇮🇷 فارسی"
+    en_lbl = "🇬🇧 English ✓" if current == "en" else "🇬🇧 English"
+    return [[{"text": fa_lbl, "action": "lang:fa"},
+             {"text": en_lbl, "action": "lang:en"}]]
+
+
+def bot_commands(lang=DEFAULT_LANG):
+    return list(COMMANDS_MENU[lang if lang in COMMANDS_MENU else DEFAULT_LANG])
+
+
+def extract_lang_arg(text):
+    """Extract optional argument from '/lang <arg>' safely."""
+    m = re.fullmatch(
+        r"/lang(?:@[A-Za-z0-9_]+)?(?:\s+([A-Za-z\u0600-\u06FF_-]{1,16}))?",
+        (text or "").strip(),
+    )
+    return m.group(1) if m and m.group(1) else None

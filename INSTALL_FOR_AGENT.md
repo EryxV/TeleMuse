@@ -248,9 +248,11 @@ duplicates or overwrites existing memory).
    **`api.telegram.org`** so polling and Telegram requests don't pause for
    approval on every cycle. Keep purchases, payments, and unrelated external
    actions as per-action approvals.
-3. Ask the user to send `/health` and `/ping` in their **private DM** with the
-   bot to verify end-to-end mechanical replies, then a short text message to
-   verify a full model wake and contextual reaction.
+3. Ask the user to send `/start` (to pick **Persian** or **English** via
+   buttons, changeable anytime with `/lang fa` / `/lang en`), then `/health`
+   and `/ping` in their **private DM** with the bot to verify end-to-end
+   mechanical replies, and a short text message to verify a full model wake
+   and contextual reaction.
 4. **REQUIRED for closed-app operation:** Create a 2-minute cron in **Muse's
    own scheduler** (do **not** use Linux `crontab`, which freezes with the VM)
    running `bash ~/workspace/telegram-bridge/bin/watchdog.sh` that alerts only

@@ -1872,7 +1872,8 @@ def main():
     p_download.add_argument("--out", required=True)
     p_download.add_argument("--max-bytes", type=int, default=MAX_DOWNLOAD_BYTES)
 
-    sub.add_parser("set-commands")
+    p_setcmds = sub.add_parser("set-commands")
+    p_setcmds.add_argument("--lang", choices=["fa", "en"], default="fa")
     sub.add_parser("get-commands")
 
     p_profile = sub.add_parser("set-profile-photo")
@@ -2196,17 +2197,30 @@ def main():
             rd_payload["can_stop"] = True
         result = call("sendRichMessageDraft", rd_payload, retries=0, http_timeout=10, rate_retries=0)
     elif args.command == "set-commands":
-        result = call(
-            "setMyCommands",
-            {"commands": [
+        lang = getattr(args, "lang", "fa") or "fa"
+        if lang == "en":
+            cmds = [
+                {"command": "start", "description": "Welcome & choose language"},
+                {"command": "lang", "description": "Switch language (English / فارسی)"},
+                {"command": "ping", "description": "Check bridge liveness & speed"},
+                {"command": "status", "description": "Queue & conversation status"},
+                {"command": "health", "description": "Bridge health & watchdog"},
+                {"command": "memory", "description": "Learned Telegram rules"},
+                {"command": "stop", "description": "Cancel current reply"},
+                {"command": "help", "description": "Show command help"},
+            ]
+        else:
+            cmds = [
+                {"command": "start", "description": "شروع و انتخاب زبان"},
+                {"command": "lang", "description": "تغییر زبان (فارسی / English)"},
                 {"command": "ping", "description": "بررسی سرعت و زنده بودن پل"},
-                {"command": "help", "description": "راهنمای دستورها"},
+                {"command": "status", "description": "وضعیت صف و گفتگو"},
                 {"command": "health", "description": "سلامت پل و صف"},
                 {"command": "memory", "description": "قانون‌های یادگرفته‌شده از تلگرام"},
                 {"command": "stop", "description": "توقف پاسخ در حال آماده‌سازی"},
-                {"command": "status", "description": "وضعیت پل و صف (فوری)"},
-            ]},
-        )
+                {"command": "help", "description": "راهنمای دستورها"},
+            ]
+        result = call("setMyCommands", {"commands": cmds})
     elif args.command == "get-commands":
         result = call("getMyCommands")
     elif args.command == "is-group-admin":

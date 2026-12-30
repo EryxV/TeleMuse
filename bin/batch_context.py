@@ -71,6 +71,14 @@ def build_context(base_dir, chat_id, limit=8, memory_file=None):
     }
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import i18n
+        lang_state = i18n.get_lang_state(base_dir)
+        ctx["response_language"] = lang_state or i18n.DEFAULT_LANG
+        ctx["language_configured"] = lang_state is not None
+    except (ImportError, OSError, ValueError, TypeError):
+        pass
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import memory_bridge
         mem = memory_bridge.digest(memory_file=memory_file)
         if mem:

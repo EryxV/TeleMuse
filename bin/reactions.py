@@ -83,6 +83,7 @@ _MEDIA_REACTIONS = {
 _MECHANICAL_REACTIONS = {
     "ping": "⚡", "help": "🤓", "health": "💯",
     "status": "👀", "memory": "🤓", "stop": "🫡",
+    "start": "🤗", "lang": "👌",
     "decline_system": "🫡",
     "export_md": "✍", "export_file": "✍",
 }

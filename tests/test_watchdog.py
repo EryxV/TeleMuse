@@ -21,10 +21,12 @@ class Watchdog(unittest.TestCase):
     def test_both_stale_over_90(self):
         r = self.run_wd(200, beat_age=95); self.assertEqual(r.returncode, 1)
     def test_health_mentions_watchdog(self):
-        with open(os.path.join(BASE, "bin/mechanical.py"), encoding="utf-8") as fh:
+        with open(os.path.join(BASE, "bin/i18n.py"), encoding="utf-8") as fh:
             src = fh.read()
         self.assertIn("واچ‌داگ هر ۲ دقیقه", src)
         self.assertIn("lease نه‌دقیقه‌ای", src)
+        self.assertIn("2-minute watchdog", src)
+        self.assertIn("9-minute lease loop", src)
     def test_paused_and_recovery_tracking(self):
         d = tempfile.mkdtemp()
         env = dict(os.environ, TELEGRAM_BRIDGE_QUEUE_DIR=d)

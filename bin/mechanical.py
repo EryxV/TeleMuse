@@ -1,17 +1,10 @@
 #!/usr/bin/env python3
 """No-wake mechanical commands for the DM-only Telegram bridge.
 
-/ping, /help, /health and /stop are answered by the hook/router path
-without waking the model (zero tokens, sub-second to ~1s):
-
-  mechanical.py --command ping --chat-id <owner> --message-id <mid> \
-      [--tg-date <ts>] [--landed-at <ts>] [--text '/ping']
-
-The router classifies these commands and (for /stop) synchronously
-writes queue/stop.json before the hook backgrounds this script, so an
-in-flight worker's reply.py sees the marker even if this confirmation
-send is slow. /stop's stopped_at is the command's tg_date: messages
-sent after it resume normally.
+/start, /lang, /ping, /help, /health, /memory, /status, /stop, and
+decline_system are answered by the hook/router path without waking the model
+(zero tokens, sub-second to ~1s). All user-facing text is strictly parallel
+in Persian (fa) and English (en) via bin/i18n.py.
 
 DM-only and fail-closed like everything else: chat_id must equal the
 configured owner_id; an empty owner refuses. Sends use idempotency key
@@ -27,22 +20,14 @@ import tempfile
 import time
 
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import i18n
+
 COMMANDS = ("ping", "help", "health", "stop", "status", "memory",
-            "decline_system", "export_md", "export_file")
+            "start", "lang", "decline_system", "export_md", "export_file")
 EXPORT_COMMANDS = ("export_md", "export_file")
 
-HELP_TEXT = (
-    "🤖 **دستورهای فوری** (بدون مصرف توکن)\n\n"
-    "• /ping — تست زنده‌بودن پل و سرعت رسیدن پیام\n"
-    "• /status — وضعیت صف، گفتگو و پردازشگر گرم\n"
-    "• /health — گزارش کامل سلامت، واچ‌داگ و تأخیر\n"
-    "• /memory — قانون‌های یادگرفته‌شده از تلگرام\n"
-    "• /stop — توقف پاسخ در حال آماده‌سازی\n"
-    "• /help — همین راهنما\n\n"
-    "هر پیام معمولی را خودم جواب می‌دهم.\n"
-    "🔒 دستورهای ترمینال و سرور (VPS/VM) میوز از تلگرام اجرا نمی‌شوند؛ "
-    "آن‌ها را داخل **اپ میوز (چت اصلی)** انجام دهید."
-)
+HELP_TEXT = i18n.MSG["fa"]["help"]
 
 
 def owner_id(base_dir):
@@ -172,28 +157,28 @@ def _scrub_secret_text(text):
     return out
 
 
-def learned_memory_text(base_dir, memory_file=None):
+def learned_memory_text(base_dir, memory_file=None, lang=None):
     """Read-only view of ## Learned via Telegram with secret redaction."""
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    lk = lang or i18n.get_lang(base_dir)
     import memory_bridge
     path = memory_file or os.path.join(os.path.expanduser("~"), "MEMORY.md")
     try:
         raw, _ = memory_bridge._read_nofollow(path)
     except (OSError, ValueError):
-        return "🧠 هنوز حافظهٔ مشترکی پیدا نشد."
+        return i18n.t("mem_missing", lk)
     sliced = memory_bridge._section_slice(raw)
     if sliced is None:
-        return "🧠 هنوز هیچ قانونی از تلگرام ثبت نشده."
+        return i18n.t("mem_empty", lk)
     _, sec_body, _ = sliced
     items = [ln.strip() for ln in sec_body.splitlines() if ln.strip().startswith("- [")]
     if not items:
-        return "🧠 هنوز هیچ قانونی از تلگرام ثبت نشده."
-    lines = [f"🧠 **قانون‌های یادگرفته‌شده از تلگرام** ({len(items)} مورد):"]
+        return i18n.t("mem_empty", lk)
+    lines = [i18n.t("mem_header", lk, n=len(items))]
     for ln in items[:15]:
         clean = ln[2:].strip() if ln.startswith("- ") else ln
         lines.append(f"• {_scrub_secret_text(clean)[:280]}")
     if len(items) > 15:
-        lines.append(f"… و {len(items) - 15} مورد قدیمی‌تر.")
+        lines.append(i18n.t("mem_more", lk, n=len(items) - 15))
     return "\n".join(lines)
 
 
@@ -269,95 +254,91 @@ def write_stop_marker(base_dir, chat_id, message_id, stopped_at, landed_at=None)
             fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
 
 
-def _fmt_duration_fa(secs):
-    s = max(0, int(round(secs)))
-    if s < 60:
-        return f"{s} ثانیه"
-    m, rem = divmod(s, 60)
-    if m < 60:
-        return f"{m} دقیقه و {rem} ثانیه" if rem and m < 5 else f"{m} دقیقه"
-    h, m_rem = divmod(m, 60)
-    return f"{h} ساعت و {m_rem} دقیقه" if m_rem else f"{h} ساعت"
-
-
-def _fmt_stats(label, group):
+def _fmt_stats(label, group, lang="fa"):
     if not group or not group.get("count"):
-        return f"• {label}: هنوز داده‌ای ثبت نشده"
+        return i18n.t("stats_empty", lang, label=label)
     e2e = group.get("e2e_s") or {}
     ack = group.get("ack_lag_s") or {}
-    parts = [f"• {label} ({group['count']} پیام): "
-             f"میانه {e2e.get('p50', '—')} ثانیه · صدک ۹۵: {e2e.get('p95', '—')} ثانیه"]
+    parts = [i18n.t("stats_head", lang, label=label, count=group["count"],
+                    p50=e2e.get("p50", "—"), p95=e2e.get("p95", "—"))]
     if ack and ack.get("p50") is not None:
-        parts.append(f"ری‌اکشن: {ack.get('p50')} ثانیه")
+        parts.append(i18n.t("stats_ack", lang, ack=ack.get("p50")))
     last = group.get("last") or {}
     if last.get("reply_lag_s") is not None:
-        parts.append(f"آخرین پاسخ: {last['reply_lag_s']} ثانیه")
+        parts.append(i18n.t("stats_last", lang, last=last["reply_lag_s"]))
     return " · ".join(parts)
 
 
 def build_text(command, base_dir, tg_date=None, now=None, runner=None,
-               chat_id=None):
+               chat_id=None, lang=None):
     now = now or time.time()
     run = runner or run_cmd
+    lang_state = i18n.get_lang_state(base_dir)
+    lk = lang or lang_state or i18n.DEFAULT_LANG
     counts = queue_info(base_dir, now)
     hb_age = heartbeat_age(base_dir, now)
-    hb = f"{_fmt_duration_fa(hb_age)} پیش" if hb_age is not None else "نامشخص"
-    queue_line = (f"• صف: {counts['PENDING']} منتظر · "
-                  f"{counts['PROCESSING']} در حال پردازش · "
-                  f"{counts['RETRY']} تلاش مجدد")
+    hb = (i18n.t("ago", lk, dur=i18n.fmt_duration(hb_age, lk))
+          if hb_age is not None else i18n.t("unknown", lk))
+    queue_line = i18n.t("queue_line", lk,
+                        p=counts["PENDING"], pr=counts["PROCESSING"], r=counts["RETRY"])
     if counts.get("oldest_processing_age_s") is not None:
-        queue_line += f" (قدیمی‌ترین: {_fmt_duration_fa(counts['oldest_processing_age_s'])})"
+        queue_line += i18n.t("oldest_label", lk,
+                             age=i18n.fmt_duration(counts["oldest_processing_age_s"], lk))
     dl_total = counts.get("DEAD_LETTER") or 0
     dl_recent = counts.get("DEAD_LETTER_24H") or 0
     if command == "help":
-        return HELP_TEXT
+        return i18n.t("help", lk)
+    if command == "start":
+        if lang is None and lang_state is None:
+            return i18n.START_UNSET_TEXT
+        return i18n.t("start_configured", lk)
+    if command == "lang":
+        return i18n.t("lang_prompt", lk)
     if command == "memory":
-        return learned_memory_text(base_dir)
+        return learned_memory_text(base_dir, lang=lk)
     if command == "stop":
-        return ("⏹ پاسخ در حال آماده‌سازی متوقف شد.\n"
-                "هر وقت خواستی ادامه بدیم، دوباره پیام بده.")
+        return i18n.t("stop", lk)
     if command == "decline_system":
-        return ("🔒 دستورهای مربوط به ترمینال و سرور (VPS/VM) میوز، اجرای کامند، "
-                "مدیریت فایل یا پکیج، و تغییر تنظیمات پل از طریق تلگرام اجرا نمی‌شوند.\n"
-                "لطفاً این کار را مستقیم از **اپ میوز (چت اصلی)** انجام یا تأیید کنید.")
+        return i18n.t("decline_system", lk)
     if command == "ping":
         valid_tg = (isinstance(tg_date, (int, float))
                     and not isinstance(tg_date, bool) and tg_date > 0)
-        lines = ["🏓 **پینگ! پل آنلاین است.**"]
+        lines = [i18n.t("ping_title", lk)]
         if valid_tg:
-            lines.append(f"• زمان رسیدن پیام: حدود {max(0, round(now - tg_date, 1))} ثانیه")
-        lines.append(f"• آخرین بررسی تلگرام: {hb}")
+            lines.append(i18n.t("ping_lag", lk, lag=i18n.fmt_lag(now - tg_date, lk)))
+        lines.append(i18n.t("ping_last_poll", lk, hb=hb))
         active_q = counts["PENDING"] + counts["PROCESSING"] + counts["RETRY"]
         if active_q > 0:
             lines.append(queue_line)
         if counts.get("paused"):
-            lines.append("• ⏸ پل موقتاً متوقف است.")
+            lines.append(i18n.t("ping_paused", lk))
         if dl_recent > 0:
-            lines.append(f"• هشدار: {dl_recent} پیام در ۲۴ ساعت اخیر ناموفق بوده (جزئیات در /health).")
+            lines.append(i18n.t("ping_recent_fail", lk, n=dl_recent))
         return "\n".join(lines)
     if command == "status":
         sess = session_info(base_dir, chat_id) if chat_id else {}
-        lines = ["📋 **وضعیت پل**",
-                 f"• آخرین بررسی تلگرام: {hb}", queue_line]
+        lines = [i18n.t("status_title", lk),
+                 i18n.t("ping_last_poll", lk, hb=hb), queue_line]
         if dl_total > 0:
-            extra = (f" ({dl_recent} مورد در ۲۴ ساعت اخیر)"
-                     if dl_recent > 0 else " (مربوط به گذشته)")
-            lines.append(f"• بایگانی ناموفق: {dl_total} مورد{extra}")
+            extra = (i18n.t("dl_recent", lk, n=dl_recent)
+                     if dl_recent > 0 else i18n.t("dl_old", lk))
+            lines.append(i18n.t("dl_label", lk, total=dl_total, extra=extra))
         if counts.get("paused"):
-            lines.append("• ⏸ پل موقتاً با `bridge.stop` متوقف است.")
-        lines.append(f"• پردازشگر گرم: {'فعال' if counts.get('warm_active') else 'غیرفعال'}")
+            lines.append(i18n.t("health_paused", lk))
+        lines.append(i18n.t("warm_label", lk,
+                            state=i18n.t("on" if counts.get("warm_active") else "off", lk)))
         if sess:
-            sess_line = f"• گفتگو: {sess['turns']} پیام اخیر"
+            sess_line = i18n.t("conv_label", lk, n=sess["turns"])
             sid = sess.get("session_id")
             if sid and sid != "—":
-                sess_line += f" · نشست `{sid}`"
+                sess_line += i18n.t("session_label", lk, sid=sid)
             lines.append(sess_line)
         rc, summary = run(
             [sys.executable, "-S", os.path.join(base_dir, "bin", "metrics.py"),
              "--metrics-file", os.path.join(base_dir, "queue", "metrics.jsonl"),
              "summary", "--window", "20"], timeout=10)
         if isinstance(summary, dict) and summary.get("model"):
-            lines.append(_fmt_stats("پاسخ مدل", summary.get("model")))
+            lines.append(_fmt_stats(i18n.t("model_reply_label", lk), summary.get("model"), lk))
         return "\n".join(lines)
     if command == "health":
         rc, summary = run(
@@ -365,61 +346,56 @@ def build_text(command, base_dir, tg_date=None, now=None, runner=None,
              "--metrics-file", os.path.join(base_dir, "queue", "metrics.jsonl"),
              "summary", "--window", "20"], timeout=10)
         wd_age = counts.get("watchdog_age_s")
-        wd_label = (f"{_fmt_duration_fa(wd_age)} پیش"
-                    if wd_age is not None else "هنوز اجرا نشده")
-        lines = ["🩺 **سلامت پل تلگرام**",
-                 f"• آخرین بررسی تلگرام: {hb}",
-                 f"• آخرین بررسی واچ‌داگ: {wd_label}",
+        wd_label = (i18n.t("ago", lk, dur=i18n.fmt_duration(wd_age, lk))
+                    if wd_age is not None else i18n.t("wd_never", lk))
+        lines = [i18n.t("health_title", lk),
+                 i18n.t("ping_last_poll", lk, hb=hb),
+                 i18n.t("wd_label", lk, wd=wd_label),
                  queue_line]
         if dl_total > 0:
-            extra = (f" ({dl_recent} مورد در ۲۴ ساعت اخیر)"
-                     if dl_recent > 0 else " (همه قدیمی — خطای جدیدی نیست)")
-            lines.append(f"• بایگانی ناموفق: {dl_total} مورد{extra}")
-        lines.append(f"• پردازشگر گرم: {'فعال' if counts.get('warm_active') else 'غیرفعال'}")
-        lines.append("• حلقهٔ پیوسته (lease نه‌دقیقه‌ای) فعال است و واچ‌داگ هر ۲ دقیقه "
-                     "فقط برای بیدار کردن VM خوابیده اجرا می‌شود.")
+            extra = (i18n.t("dl_recent", lk, n=dl_recent)
+                     if dl_recent > 0 else i18n.t("dl_old_clean", lk))
+            lines.append(i18n.t("dl_label", lk, total=dl_total, extra=extra))
+        lines.append(i18n.t("warm_label", lk,
+                            state=i18n.t("on" if counts.get("warm_active") else "off", lk)))
+        lines.append(i18n.t("health_loop", lk))
         if counts.get("paused"):
-            lines.append("• ⏸ هشدار: پل با `queue/bridge.stop` متوقف است.")
+            lines.append(i18n.t("health_paused", lk))
         if isinstance(summary, dict) and summary.get("count"):
-            lines.append(_fmt_stats("مدل", summary.get("model")))
-            lines.append(_fmt_stats("دستورهای فوری", summary.get("mechanical")))
+            lines.append(_fmt_stats(i18n.t("model_label", lk), summary.get("model"), lk))
+            lines.append(_fmt_stats(i18n.t("mech_label", lk), summary.get("mechanical"), lk))
         else:
-            lines.append("• هنوز آمار تأخیری ثبت نشده.")
+            lines.append(i18n.t("no_metrics", lk))
         return "\n".join(lines)
-    return HELP_TEXT
+    return i18n.t("help", lk)
+
 
 def do_export(args, base_dir=BASE_DIR, runner=None):
-    """Mechanical export button: revalidate archive entry + hash, write
-    the file under outbox/exports/ (an allowed send root), verify the
-    written bytes hash-match, and send with a FRESH one-time export
-    button row. The button only re-sends the owner's own reply text."""
+    """Mechanical export button: revalidate archive entry + hash and re-send."""
     import hashlib
     import re as _re
     run = runner or run_cmd
     oid = owner_id(base_dir)
     if oid is None or int(args.chat_id) != oid:
         return 2, {"ok": False, "error": "DM-only fail-closed"}
+    lk = i18n.get_lang(base_dir)
     action = getattr(args, "action", "") or ""
     base_action, _, entry_id = action.partition(":")
     if base_action != args.command or not _re.fullmatch(
             r"[A-Za-z0-9_-]{8,64}", entry_id or ""):
         return 2, {"ok": False, "error": "invalid export action"}
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
     import sent_archive
     entry = sent_archive.load_valid(base_dir, entry_id, oid)
     if entry is None:
-        # Honest, visible failure instead of silence: toast + keyboard
-        # removal + a reply message (reply-not-found fallback in helper).
         if getattr(args, "callback_id", None):
             run([sys.executable, "-S", helper_path(base_dir), "answer-callback",
                  "--callback-query-id", args.callback_id,
-                 "--text", "این خروجی منقضی شده 📄"], timeout=8)
+                 "--text", i18n.t("export_expired_toast", lk)], timeout=8)
             run([sys.executable, "-S", helper_path(base_dir), "remove-keyboard",
                  "--chat-id", str(oid), "--message-id", str(args.message_id)],
                 timeout=8)
         run([sys.executable, "-S", helper_path(base_dir), "send-message",
-             "--chat-id", str(oid), "--text",
-             "📄 این خروجی دیگه در دسترس نیست (منقضی شده)؛ اگه لازمش داری دوباره بگو تا بفرستم.",
+             "--chat-id", str(oid), "--text", i18n.t("export_expired_msg", lk),
              "--reply-to-message-id", str(args.message_id),
              "--idempotency-key",
              f"export-expired:{oid}:{entry_id}"], timeout=30)
@@ -438,7 +414,6 @@ def do_export(args, base_dir=BASE_DIR, runner=None):
     out_dir = os.path.join(base_dir, "outbox", "exports")
     os.makedirs(out_dir, exist_ok=True)
     out_path = os.path.join(out_dir, f"telemuse-reply-{entry_id[:12]}{ext}")
-    # Path revalidation: must stay under outbox/exports, no symlink.
     real_dir = os.path.realpath(out_dir)
     if os.path.islink(out_path) or os.path.dirname(
             os.path.realpath(out_path)) != real_dir:
@@ -455,7 +430,7 @@ def do_export(args, base_dir=BASE_DIR, runner=None):
     buttons = sent_archive.export_buttons(entry_id)
     rc, res = run([sys.executable, "-S", helper_path(base_dir), "send-file",
                    "--chat-id", str(oid), "--path", out_path,
-                   "--caption", "📄 خروجی پاسخ قبلی",
+                   "--caption", i18n.t("export_caption", lk),
                    "--reply-to-message-id", str(args.message_id),
                    "--buttons-json", json.dumps(buttons, ensure_ascii=False),
                    "--buttons-ttl-secs", str(7 * 86400),
@@ -475,6 +450,76 @@ def do_export(args, base_dir=BASE_DIR, runner=None):
                               "message_ids": [mid] if mid else []}
 
 
+def _handle_lang(args, base_dir, run, oid):
+    cb_id = getattr(args, "callback_id", None)
+    chosen = None
+    if cb_id:
+        action = getattr(args, "action", "") or ""
+        base_a, _, suffix = action.partition(":")
+        if base_a != "lang" or suffix not in i18n.SUPPORTED_LANGS:
+            return 2, {"ok": False, "error": "invalid lang callback action"}
+        chosen = suffix
+    else:
+        raw_arg = i18n.extract_lang_arg(getattr(args, "text", "") or "")
+        if raw_arg is not None:
+            chosen = i18n.parse_lang_arg(raw_arg)
+            if chosen is None:
+                lk = i18n.get_lang(base_dir)
+                text = i18n.t("lang_invalid", lk)
+                buttons = i18n.lang_buttons(i18n.get_lang_state(base_dir))
+                return _send_mech(args, base_dir, run, oid, text, buttons=buttons)
+    if chosen is not None:
+        i18n.set_lang(base_dir, chosen)
+        if cb_id:
+            run([sys.executable, "-S", helper_path(base_dir), "answer-callback",
+                 "--callback-query-id", cb_id,
+                 "--text", i18n.t("lang_toast", chosen)], timeout=8)
+            run([sys.executable, "-S", helper_path(base_dir), "remove-keyboard",
+                 "--chat-id", str(oid), "--message-id", str(args.message_id)],
+                timeout=8)
+        # Sync Telegram bot menu descriptions best-effort.
+        run([sys.executable, "-S", helper_path(base_dir), "set-commands",
+             "--lang", chosen], timeout=15)
+        text = i18n.t("lang_set", chosen)
+        return _send_mech(args, base_dir, run, oid, text, chosen_lang=chosen)
+    lk = i18n.get_lang(base_dir)
+    buttons = i18n.lang_buttons(i18n.get_lang_state(base_dir))
+    return _send_mech(args, base_dir, run, oid, i18n.t("lang_prompt", lk), buttons=buttons)
+
+
+def _send_mech(args, base_dir, run, oid, text, buttons=None, chosen_lang=None):
+    cb_id = getattr(args, "callback_id", None)
+    send_argv = [sys.executable, "-S", helper_path(base_dir), "send-message",
+                 "--chat-id", str(oid), "--markdown", f"--text={text}",
+                 "--reply-to-message-id", str(args.message_id),
+                 "--idempotency-key",
+                 f"mech:{oid}:{cb_id or args.message_id}"]
+    if buttons:
+        send_argv += ["--buttons-json", json.dumps(buttons, ensure_ascii=False),
+                      "--buttons-ttl-secs", str(7 * 86400),
+                      "--origin-message-id", str(args.message_id)]
+    rc, res = run(send_argv, timeout=60)
+    ok = bool(res and res.get("ok"))
+    if not ok:
+        return 1, {"ok": False, "command": args.command, "message_ids": []}
+    if cb_id:
+        run([sys.executable, "-S", helper_path(base_dir), "react",
+             "--chat-id", str(oid), "--message-id", str(args.message_id),
+             "--clear"], timeout=5)
+    _record_and_metric(args, base_dir, run, oid,
+                       args.text or f"/{args.command}", text)
+    out = {
+        "ok": ok,
+        "command": args.command,
+        "message_ids": (res or {}).get("message_ids") or (
+            [(res.get("result") or {}).get("message_id")]
+            if res and (res.get("result") or {}).get("message_id") else []),
+    }
+    if chosen_lang:
+        out["language"] = chosen_lang
+    return (0 if ok else 1), out
+
+
 def do_mechanical(args, base_dir=BASE_DIR, runner=None):
     run = runner or run_cmd
     oid = owner_id(base_dir)
@@ -485,6 +530,8 @@ def do_mechanical(args, base_dir=BASE_DIR, runner=None):
         return 2, {"ok": False, "error": f"unknown mechanical command {args.command}"}
     if args.command in EXPORT_COMMANDS:
         return do_export(args, base_dir=base_dir, runner=runner)
+    if args.command == "lang":
+        return _handle_lang(args, base_dir, run, oid)
     now = time.time()
     if args.command == "stop":
         write_stop_marker(base_dir, oid, args.message_id,
@@ -497,32 +544,11 @@ def do_mechanical(args, base_dir=BASE_DIR, runner=None):
             timeout=8)
     text = build_text(args.command, base_dir, tg_date=args.tg_date, now=now,
                       runner=run, chat_id=oid)
-    send_argv = [sys.executable, "-S", helper_path(base_dir), "send-message",
-                 "--chat-id", str(oid), "--markdown", f"--text={text}",
-                 "--reply-to-message-id", str(args.message_id),
-                 "--idempotency-key",
-                 f"mech:{oid}:{getattr(args, 'callback_id', None) or args.message_id}"]
-    rc, res = run(send_argv, timeout=60)
-    ok = bool(res and res.get("ok"))
-    if not ok:
-        # Turns/metrics only on success: a failed mechanical send must
-        # not fabricate a conversation turn or a latency sample.
-        return 1, {"ok": False, "command": args.command, "message_ids": []}
-    if getattr(args, "callback_id", None):
-        run([sys.executable, "-S", helper_path(base_dir), "react",
-             "--chat-id", str(oid), "--message-id", str(args.message_id),
-             "--clear"], timeout=5)
-    _record_and_metric(args, base_dir, run, oid,
-                       args.text or f"/{args.command}", text)
-    return (0 if ok else 1), {"ok": ok, "command": args.command,
-                              "message_ids": (res or {}).get("message_ids") or
-                              ([(res.get("result") or {}).get("message_id")]
-                               if res and (res.get("result") or {}).get("message_id")
-                               else [])}
+    buttons = i18n.lang_buttons(i18n.get_lang_state(base_dir)) if args.command == "start" else None
+    return _send_mech(args, base_dir, run, oid, text, buttons=buttons)
 
 
 def _record_and_metric(args, base_dir, run, oid, user_text, assistant_text):
-    # Record turns + metric best-effort; the send already happened.
     for role, turn_text in (("user", user_text),
                             ("assistant", assistant_text)):
         run([sys.executable, "-S", os.path.join(base_dir, "bin", "record-state.py"),
@@ -543,7 +569,6 @@ def _record_and_metric(args, base_dir, run, oid, user_text, assistant_text):
     if args.landed_at:
         metric += ["--landed-at", str(args.landed_at)]
     try:
-        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import status as _status
         _key = (f"cb:{args.callback_id}" if getattr(args, "callback_id", None)
                 else f"m:{oid}:{args.message_id}")
@@ -553,7 +578,6 @@ def _record_and_metric(args, base_dir, run, oid, user_text, assistant_text):
     except (ImportError, OSError, ValueError, TypeError):
         pass
     run(metric, timeout=30)
-
 
 
 def main(argv=None):
@@ -566,7 +590,7 @@ def main(argv=None):
     ap.add_argument("--text", default="")
     ap.add_argument("--callback-id", default=None)
     ap.add_argument("--action", default="",
-                    help="full callback action (export_md:<id>)")
+                    help="full callback action (export_md:<id> or lang:fa|en)")
     ap.add_argument("--base-dir", default=BASE_DIR)
     args = ap.parse_args(argv)
     rc, out = do_mechanical(args, base_dir=args.base_dir)

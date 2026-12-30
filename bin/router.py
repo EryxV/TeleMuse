@@ -36,13 +36,14 @@ MAX_STDIN_BYTES = 2 * 1024 * 1024
 # without waking the model. Exact command token only (optional @bot
 # suffix, no arguments) so "/ping please think" still wakes the worker.
 MECHANICAL_COMMANDS = ("ping", "help", "health", "stop", "status", "memory",
-                       "decline_system")
+                       "start", "lang", "decline_system")
 # Callback actions handled mechanically (no model wake). A button is a
 # UI choice for the owner's own session only, never authorization for
 # sensitive/external actions.
 # export_md:<id> / export_file:<id> re-send the owner's own archived
 # reply text as a file (mechanical.py revalidates archive id + hash).
-MECHANICAL_CALLBACK_ACTIONS = ("export_md", "export_file")
+# lang:fa / lang:en switches the bridge response language.
+MECHANICAL_CALLBACK_ACTIONS = ("export_md", "export_file", "lang")
 
 
 def _mechanical_callback(action):
@@ -50,6 +51,8 @@ def _mechanical_callback(action):
     if not action:
         return None
     base, _, suffix = str(action).partition(":")
+    if base == "lang":
+        return base if suffix in ("fa", "en") else None
     if base in MECHANICAL_CALLBACK_ACTIONS and suffix:
         return base
     return None
@@ -157,12 +160,19 @@ def _is_system_command_request(text):
     return bool(_SYS_TARGET_RE.search(norm) and _IMPERATIVE_ACTION_RE.search(norm))
 
 def _mechanical_command(text, bot_id):
-    m = re.fullmatch(r"/(ping|help|health|stop|status|memory)(?:@([A-Za-z0-9_]+))?",
-                     (text or "").strip())
+    raw = (text or "").strip()
+    m = re.fullmatch(r"/(ping|help|health|stop|status|memory|start)(?:@([A-Za-z0-9_]+))?",
+                     raw)
     if m:
         if m.group(2) and m.group(2).lower() != bot_id.lower():
             return None
         return m.group(1)
+    ml = re.fullmatch(r"/lang(?:@([A-Za-z0-9_]+))?(?:\s+[A-Za-z\u0600-\u06FF_-]{1,16})?",
+                      raw)
+    if ml:
+        if ml.group(1) and ml.group(1).lower() != bot_id.lower():
+            return None
+        return "lang"
     return None
 
 
