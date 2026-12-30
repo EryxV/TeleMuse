@@ -790,6 +790,48 @@ def cmd_inspect(queue_dir, now=None):
     print(json.dumps(counts, ensure_ascii=False))
     return 0
 
+
+def cmd_archive_dead_letter(queue_dir, now):
+    """Archive dead_letter.jsonl into dead_letter.archive.jsonl under lock."""
+    dl_path = os.path.join(queue_dir, "dead_letter.jsonl")
+    arch_path = os.path.join(queue_dir, "dead_letter.archive.jsonl")
+    with queue_lock(queue_dir):
+        if os.path.islink(dl_path) or os.path.islink(arch_path):
+            print(json.dumps({"ok": False, "error": "symlink refused"}), file=sys.stderr)
+            return 2
+        if not os.path.isfile(dl_path):
+            print(json.dumps({"ok": True, "archived": 0}))
+            return 0
+        records = []
+        with open(dl_path, encoding="utf-8") as fh:
+            for ln in fh:
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    rec = json.loads(ln)
+                except ValueError:
+                    rec = {"raw": ln[:2000]}
+                if isinstance(rec, dict):
+                    rec.setdefault("archived_at", now)
+                records.append(rec)
+        if records:
+            _append_jsonl_fsync(arch_path, records, cap=DEAD_LETTER_CAP * 5)
+        fd, tmp = tempfile.mkstemp(dir=queue_dir, prefix=".dl-", suffix=".jsonl")
+        try:
+            os.close(fd)
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, dl_path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    print(json.dumps({"ok": True, "archived": len(records), "archive": arch_path}))
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description="Durable queue state machine for telegram-muse-bridge")
     ap.add_argument("--queue-dir", default=os.environ.get("TELEGRAM_BRIDGE_QUEUE_DIR", DEFAULT_QUEUE_DIR))
@@ -840,6 +882,9 @@ def main():
     p_ins = sub.add_parser("inspect")
     p_ins.add_argument("--now", type=int, default=None)
 
+    p_adl = sub.add_parser("archive-dead-letter")
+    p_adl.add_argument("--now", type=int, default=None)
+
     args = ap.parse_args()
     now = getattr(args, "now", None)
     if now is None:
@@ -884,6 +929,8 @@ def _dispatch(args, now):
                               _parse_lease_epochs(args.lease_epochs))
     if args.cmd == "inspect":
         return cmd_inspect(args.queue_dir, now)
+    if args.cmd == "archive-dead-letter":
+        return cmd_archive_dead_letter(args.queue_dir, now)
     return 2
 
 

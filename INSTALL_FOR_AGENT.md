@@ -208,7 +208,10 @@ filter, every Muse worker sees this rule in `batch_context.shared_memory`
 python3 -S ~/workspace/telegram-bridge/bin/memory_bridge.py install-policy
 ```
 Confirm it returns `"ok": true` (safe and idempotent — re-running never
-duplicates or overwrites existing memory).
+duplicates or overwrites existing memory. If `~/MEMORY.md` is root-owned or
+read-only, it automatically falls back to the writable bridge sidecar
+`~/workspace/telegram-bridge/state/security_policy.md` which `digest()` pins
+into every wake and `doctor.sh` accepts).
 
 ---
 
@@ -262,13 +265,16 @@ duplicates or overwrites existing memory).
    minutes, and if Muse's platform itself suspends crons while the app is
    closed, an always-on external relay or official Muse inbound wake API is
    required.)*
-5. **Daily update-check timer/goal (recommended):** Create a **daily** scheduled
-   task/goal in **Muse's own scheduler** (once every 24 hours, e.g. 10:00 in the
-   user's configured timezone) that:
+5. **Daily update-check & watchdog-safety timer/goal (recommended):** Create a
+   **daily** scheduled task/goal in **Muse's own scheduler** (once every 24
+   hours, e.g. 10:00 in the user's configured timezone) that:
    - Fetches the latest release (`releases/latest`) and `main` commit SHA from
      `https://github.com/EryxV/TeleMuse` and compares against the locally
      installed commit/version in `~/workspace/telegram-bridge`.
-   - Stays **silent** when no newer version or commit exists.
+   - Also checks `~/workspace/telegram-bridge/queue/watchdog-state.json`
+     freshness (`< 300s`) and alerts if the 2-minute watchdog cron silently
+     disappeared from Muse's scheduler.
+   - Stays **silent** when up to date and the watchdog is fresh.
    - Only when an update is available, notifies the user with the new version/SHA
      and a **short summary of the changes** (from release notes, `CHANGELOG.fa.md`,
      or commit messages), then asks for confirmation before updating.

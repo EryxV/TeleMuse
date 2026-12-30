@@ -80,7 +80,7 @@ def build_context(base_dir, chat_id, limit=8, memory_file=None):
     try:
         sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
         import memory_bridge
-        mem = memory_bridge.digest(memory_file=memory_file)
+        mem = memory_bridge.digest(memory_file=memory_file, base_dir=base_dir)
         if mem:
             ctx["shared_memory"] = mem
     except (ImportError, OSError, ValueError, TypeError, RuntimeError):

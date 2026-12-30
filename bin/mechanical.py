@@ -158,19 +158,23 @@ def _scrub_secret_text(text):
 
 
 def learned_memory_text(base_dir, memory_file=None, lang=None):
-    """Read-only view of ## Learned via Telegram with secret redaction."""
+    """Read-only view of ## Learned via Telegram (main + sidecar) with redaction."""
     lk = lang or i18n.get_lang(base_dir)
     import memory_bridge
     path = memory_file or os.path.join(os.path.expanduser("~"), "MEMORY.md")
-    try:
-        raw, _ = memory_bridge._read_nofollow(path)
-    except (OSError, ValueError):
+    raw_main, _ = memory_bridge._read_optional_nofollow(path)
+    raw_sidecar = ""
+    if memory_file is None:
+        raw_sidecar, _ = memory_bridge._read_optional_nofollow(
+            memory_bridge._sidecar_learned_path(base_dir))
+    if not raw_main and not raw_sidecar:
         return i18n.t("mem_missing", lk)
-    sliced = memory_bridge._section_slice(raw)
-    if sliced is None:
-        return i18n.t("mem_empty", lk)
-    _, sec_body, _ = sliced
-    items = [ln.strip() for ln in sec_body.splitlines() if ln.strip().startswith("- [")]
+    main_s = memory_bridge._section_slice(raw_main) if raw_main else None
+    sc_s = memory_bridge._section_slice(raw_sidecar) if raw_sidecar else None
+    items = memory_bridge._merge_learned_bullets(
+        sc_s[1] if sc_s is not None else raw_sidecar,
+        main_s[1] if main_s is not None else "",
+    )
     if not items:
         return i18n.t("mem_empty", lk)
     lines = [i18n.t("mem_header", lk, n=len(items))]

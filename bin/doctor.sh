@@ -1,18 +1,20 @@
 #!/usr/bin/env bash
-# doctor.sh — one-command preflight & runtime health check for telegram-muse-bridge.
-# Exit codes: 0 = healthy, 1 = warnings (degraded), 2 = critical error.
+# doctor.sh — one-command preflight & runtime health check for TeleMuse.
+# Exit codes: 0 = healthy (warnings allowed unless --strict), 1 = warnings (--strict), 2 = error.
 set -euo pipefail
 
 OFFLINE=0
+STRICT=0
 BASE_DIR="${TELEGRAM_BRIDGE_DIR:-$HOME/workspace/telegram-bridge}"
 HELPER="${TELEGRAM_BOT_HELPER:-$HOME/workspace/custom-connectors/custom.telegram-bot/bin/telegram_bot.py}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --offline) OFFLINE=1; shift ;;
+    --strict) STRICT=1; shift ;;
     --base-dir) [[ $# -ge 2 ]] || { echo "--base-dir needs a value" >&2; exit 2; }; BASE_DIR="$2"; shift 2 ;;
     --helper) [[ $# -ge 2 ]] || { echo "--helper needs a value" >&2; exit 2; }; HELPER="$2"; shift 2 ;;
-    *) echo "usage: doctor.sh [--offline] [--base-dir <dir>] [--helper <path>]" >&2; exit 2 ;;
+    *) echo "usage: doctor.sh [--offline] [--strict] [--base-dir <dir>] [--helper <path>]" >&2; exit 2 ;;
   esac
 done
 
@@ -126,7 +128,7 @@ DL_FILE="$BASE_DIR/queue/dead_letter.jsonl"
 if [[ -s "$DL_FILE" ]]; then
   dl_cnt="$(wc -l < "$DL_FILE" | tr -d ' ')"
   if [[ "$dl_cnt" =~ ^[0-9]+$ ]] && (( dl_cnt > 0 )); then
-    warn "$dl_cnt dead-letter batch(es) in queue/dead_letter.jsonl — inspect failed deliveries"
+    warn "$dl_cnt dead-letter batch(es) in queue/dead_letter.jsonl — inspect or run: python3 -S $BASE_DIR/bin/queue_store.py archive-dead-letter"
   fi
 fi
 
@@ -199,8 +201,10 @@ done
 
 if [[ -f "$HOME/MEMORY.md" ]] && grep -q '^## TeleMuse Security Policy' "$HOME/MEMORY.md"; then
   ok "Layer 2 terminal-refusal policy present in ~/MEMORY.md"
+elif [[ -f "$BASE_DIR/state/security_policy.md" ]] && grep -q '^## TeleMuse Security Policy' "$BASE_DIR/state/security_policy.md"; then
+  ok "Layer 2 terminal-refusal policy present in bridge sidecar (state/security_policy.md)"
 else
-  warn "Layer 2 terminal-refusal policy missing from ~/MEMORY.md (run: python3 -S $BASE_DIR/bin/memory_bridge.py install-policy)"
+  warn "Layer 2 terminal-refusal policy missing (run: python3 -S $BASE_DIR/bin/memory_bridge.py install-policy --base-dir $BASE_DIR)"
 fi
 
 # 3e. Installed copies must hash-match bridge sources (helper + hook prompt)
@@ -217,20 +221,31 @@ fi
 HOOK_DEF="$HOME/hooks/definitions/telegram-bridge.json"
 HOOK_TPL="$BASE_DIR/hooks/telegram-bridge.template.json"
 if [[ -f "$HOOK_DEF" && -f "$HOOK_TPL" ]]; then
-  if python3 -S - "$HOOK_DEF" "$HOOK_TPL" <<'PYEOF'
+  prompt_status="$(python3 -S - "$HOOK_DEF" "$HOOK_TPL" <<'PYEOF'
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as f1:
     live = json.load(f1)
 with open(sys.argv[2], encoding="utf-8") as f2:
     tpl = json.load(f2)
-sys.exit(0 if live.get("prompt") == tpl.get("prompt")
-         and live.get("poll_interval_secs") == tpl.get("poll_interval_secs")
-         else 1)
+lp = str(live.get("prompt") or "")
+if lp == tpl.get("prompt") and live.get("poll_interval_secs") == tpl.get("poll_interval_secs"):
+    print("EXACT")
+    raise SystemExit(0)
+required = ("untrusted", "reply.py", "memory_bridge.py", "pending_message_ids", "هرگز")
+missing = [r for r in required if r not in lp]
+if missing:
+    print("MISSING:" + ",".join(missing))
+    raise SystemExit(2)
+print("CUSTOM_OK")
 PYEOF
-  then
+)" || prompt_rc=$?
+  prompt_rc="${prompt_rc:-0}"
+  if [[ "$prompt_status" == "EXACT" ]]; then
     ok "installed hook definition prompt matches template"
+  elif [[ "$prompt_status" == "CUSTOM_OK" ]]; then
+    ok "installed hook definition prompt customized (critical security rules intact)"
   else
-    warn "installed hook definition prompt differs from template"
+    warn "installed hook definition prompt differs from template ($prompt_status)"
   fi
 fi
 HOOK_SCRIPT="$HOME/hooks/scripts/telegram-bridge.sh"
@@ -282,9 +297,12 @@ fi
 if (( errs > 0 )); then
   echo "SUMMARY: FAIL ($errs error(s), $warns warning(s))"
   exit 2
-elif (( warns > 0 )); then
+elif (( warns > 0 && STRICT == 1 )); then
   echo "SUMMARY: DEGRADED (0 errors, $warns warning(s))"
   exit 1
+elif (( warns > 0 )); then
+  echo "SUMMARY: OK WITH WARNINGS (0 errors, $warns warning(s))"
+  exit 0
 else
   echo "SUMMARY: HEALTHY"
   exit 0

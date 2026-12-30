@@ -238,6 +238,48 @@ class SecurityPolicyLayer(unittest.TestCase):
         self.assertEqual(rc2, 2, out2)
         self.assertEqual(target.read_text(encoding="utf-8"), "safe")
 
+    def test_sidecar_fallback_when_main_memory_is_permission_denied(self):
+        import os, shutil
+        from unittest import mock
+        base, _ = make_base([owner_msg("قانون جدید: پاسخ‌ها را کوتاه بنویس")])
+        fake_home = base / "ro_home"
+        fake_home.mkdir()
+        ro_mem = fake_home / "MEMORY.md"
+        ro_mem.write_text("# Memory\n\n## Preferences\n- keep clean\n", encoding="utf-8")
+        real_open = os.open
+
+        def deny_main_lock(path, flags, mode=0o777, *a, **kw):
+            if str(path) == str(ro_mem) + ".lock":
+                raise PermissionError("read-only root-owned MEMORY.md")
+            return real_open(path, flags, mode, *a, **kw)
+
+        with mock.patch.object(MB, "HOME", str(fake_home)), \
+             mock.patch("os.open", side_effect=deny_main_lock):
+            rc_p, out_p = MB.install_policy(base_dir=str(base))
+            self.assertEqual(rc_p, 0, out_p)
+            self.assertEqual(out_p["storage"], "sidecar")
+            self.assertTrue((base / "state/security_policy.md").is_file())
+            self.assertEqual(oct(os.stat(base / "state/security_policy.md").st_mode & 0o777), "0o600")
+
+            rc_r, out_r = MB.remember(
+                {"chat_id": OWNER, "message_id": 10,
+                 "quote": "قانون جدید: پاسخ‌ها را کوتاه بنویس",
+                 "note": "Always keep replies concise"},
+                base_dir=str(base), today="2026-12-30")
+            self.assertEqual(rc_r, 0, out_r)
+            self.assertEqual(out_r["storage"], "sidecar")
+            self.assertTrue((base / "state/learned_memory.md").is_file())
+
+            d = MB.digest(base_dir=str(base))
+            self.assertIn(MB.POLICY_SECTION, d["text"])
+            self.assertIn("Always keep replies concise", d["text"])
+            self.assertIn("keep clean", d["text"])
+
+        # /memory reads sidecar rules too
+        import mechanical as MECH_MOD
+        mtxt = MECH_MOD.learned_memory_text(str(base))
+        self.assertIn("Always keep replies concise", mtxt)
+
     def test_remember_and_install_never_clobber_unreadable_or_oversized_memory(self):
         import shutil
         td = pathlib.Path(tempfile.mkdtemp())

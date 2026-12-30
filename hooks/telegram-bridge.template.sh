@@ -1,6 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
-source "$HATCH_HOOK_RUNTIME"
+if [[ -n "${HATCH_HOOK_RUNTIME:-}" && -f "${HATCH_HOOK_RUNTIME}" ]]; then
+  source "$HATCH_HOOK_RUNTIME"
+else
+  # Allow standalone offline dry-run outside the Muse hook runtime.
+  if [[ "${HATCH_HOOK_DRY_RUN:-0}" == "1" || "${HATCH_HOOK_DRY_RUN:-0}" == "true" ]]; then
+    echo "dry run: no network, no state changes"
+    exit 0
+  fi
+  echo "error: HATCH_HOOK_RUNTIME is not set (run via Muse Hook manager)" >&2
+  exit 2
+fi
 
 # Watch-window driver (honest model): one poll is run_poll() below.
 # If it finishes quickly with "silent" (e.g. a mechanical command or an

@@ -198,12 +198,90 @@ def _atomic_write_text(path, text):
         raise
 
 
-def digest(memory_file=None, cap=DIGEST_CAP):
-    path = memory_file or os.path.join(HOME, "MEMORY.md")
+def _sidecar_learned_path(base_dir):
+    return os.path.join(base_dir, "state", "learned_memory.md")
+
+
+def _sidecar_policy_path(base_dir):
+    return os.path.join(base_dir, "state", "security_policy.md")
+
+
+def _extract_bullets(sec_body):
+    out = []
+    for ln in (sec_body or "").splitlines():
+        s = ln.strip()
+        if s.startswith("- ["):
+            out.append(s)
+    return out
+
+
+def _bullet_note_key(line):
+    body = line[2:] if line.startswith("- ") else line
+    if line.startswith("- [") and "] " in body:
+        body = body.split("] ", 1)[1]
+    if " (the owner: «" in body:
+        body = body.split(" (the owner: «", 1)[0]
+    return _normalize(body)
+
+
+def _merge_learned_bullets(*bodies):
+    seen = set()
+    merged = []
+    for body in bodies:
+        for line in _extract_bullets(body):
+            key = _bullet_note_key(line)
+            if key not in seen:
+                seen.add(key)
+                merged.append(line)
+    return merged
+
+
+def _read_optional_nofollow(path):
     try:
         text, mtime = _read_nofollow(path)
+        return text, mtime
     except (OSError, ValueError):
+        return "", 0
+
+
+def digest(memory_file=None, cap=DIGEST_CAP, base_dir=BASE_DIR):
+    path = memory_file or os.path.join(HOME, "MEMORY.md")
+    text, mtime = _read_optional_nofollow(path)
+    sc_policy_text, sc_policy_mt = ("", 0)
+    sc_learned_text, sc_learned_mt = ("", 0)
+    if base_dir and memory_file is None:
+        sc_policy_text, sc_policy_mt = _read_optional_nofollow(_sidecar_policy_path(base_dir))
+        sc_learned_text, sc_learned_mt = _read_optional_nofollow(_sidecar_learned_path(base_dir))
+    mtime = max(mtime, sc_policy_mt, sc_learned_mt)
+    if not text and not sc_policy_text and not sc_learned_text:
         return {}
+
+    # Merge sidecar policy if missing from main ~/MEMORY.md.
+    if sc_policy_text and _section_slice(text, POLICY_SECTION) is None:
+        pol_s = _section_slice(sc_policy_text, POLICY_SECTION)
+        if pol_s is not None:
+            pol_add = f"{POLICY_SECTION}\n{pol_s[1].strip()}"
+            text = (text.rstrip("\n") + "\n\n" + pol_add + "\n").lstrip("\n")
+
+    # Merge sidecar learned rules into main text (deduped, newest first).
+    if sc_learned_text:
+        sc_s = _section_slice(sc_learned_text, SECTION)
+        sc_body = sc_s[1] if sc_s is not None else sc_learned_text
+        main_s = _section_slice(text, SECTION)
+        if main_s is not None:
+            m_head, m_body, m_rest = main_s
+            merged = _merge_learned_bullets(sc_body, m_body)
+            if merged:
+                merged_block = "\n".join(merged)
+                if m_rest:
+                    text = m_head + SECTION + "\n" + merged_block + "\n\n" + m_rest.lstrip("\n")
+                else:
+                    text = m_head + SECTION + "\n" + merged_block + "\n"
+        else:
+            merged = _merge_learned_bullets(sc_body)
+            if merged:
+                text = (text.rstrip("\n") + f"\n\n{SECTION}\n" + "\n".join(merged) + "\n").lstrip("\n")
+
     cap = max(256, int(cap))
     truncated = len(text) > cap
     if truncated:
@@ -325,34 +403,28 @@ def remember(payload, base_dir=BASE_DIR, memory_file=None, today=None):
         return 2, {"ok": False, "error": "memory file symlink refused"}
     today = today or time.strftime("%Y-%m-%d")
     entry = f"- [{today}, Telegram] {note} (the owner: «{quote}»)"
-    try:
-        with _file_lock(path + ".lock"):
+    norm_note = _normalize(note)
+
+    def _write_learned(target_path, storage_label, fallback_reason=None, extra_seen=()):
+        with _file_lock(target_path + ".lock"):
             try:
-                current, _ = _read_nofollow(path)
+                current, _ = _read_nofollow(target_path)
             except FileNotFoundError:
-                current = "# MEMORY.md\n"
+                current = "# MEMORY.md\n" if storage_label == "main" else f"# TeleMuse Learned Memory\n"
             except (OSError, ValueError):
-                # Never overwrite an unreadable/symlinked/oversized MEMORY.md.
+                if storage_label == "main":
+                    raise PermissionError("main memory file unreadable")
                 return 2, {"ok": False, "error": "memory file unreadable, oversized, or symlink"}
-            norm_note = _normalize(note)
-            existing_notes = []
             sec_slice = _section_slice(current, SECTION)
             scan_text = sec_slice[1] if sec_slice is not None else current
-            for ln in scan_text.splitlines():
-                s = ln.strip()
-                if s.startswith("- "):
-                    body = s[2:]
-                    if s.startswith("- [") and "] " in body:
-                        body = body.split("] ", 1)[1]
-                    if " (the owner: «" in body:
-                        body = body.split(" (the owner: «", 1)[0]
-                    existing_notes.append(_normalize(body))
+            existing_notes = set(extra_seen)
+            for ln in _extract_bullets(scan_text):
+                existing_notes.add(_bullet_note_key(ln))
             if norm_note in existing_notes:
-                return 0, {"ok": True, "deduped": True}
+                return 0, {"ok": True, "deduped": True, "storage": storage_label}
             if sec_slice is not None:
                 head, sec_body, tail = sec_slice
-                entries = [ln for ln in sec_body.splitlines()
-                           if ln.startswith("- [")]
+                entries = [ln for ln in sec_body.splitlines() if ln.startswith("- [")]
                 if len(entries) >= SECTION_MAX_ENTRIES:
                     return 1, {"ok": False, "error": "telegram memory section full"}
                 sec_combined = f"{entry}\n{sec_body.lstrip()}"
@@ -363,35 +435,77 @@ def remember(payload, base_dir=BASE_DIR, memory_file=None, today=None):
                     updated = head + SECTION + "\n" + sec_combined.rstrip("\n") + "\n"
             else:
                 updated = current.rstrip("\n") + f"\n\n{SECTION}\n{entry}\n"
-            _atomic_write_text(path, updated)
+            _atomic_write_text(target_path, updated)
+        out = {"ok": True, "deduped": False, "entry": entry,
+               "storage": storage_label, "path": target_path}
+        if fallback_reason:
+            out["fallback_reason"] = fallback_reason
+        return 0, out
+
+    # Pre-check main file bullets for cross-store deduplication (best-effort).
+    main_seen = set()
+    main_text, _ = _read_optional_nofollow(path)
+    if main_text:
+        ms = _section_slice(main_text, SECTION)
+        if ms is not None:
+            main_seen = {_bullet_note_key(ln) for ln in _extract_bullets(ms[1])}
+    if norm_note in main_seen:
+        return 0, {"ok": True, "deduped": True, "storage": "main"}
+
+    try:
+        return _write_learned(path, "main")
+    except PermissionError:
+        if memory_file is not None:
+            return 2, {"ok": False, "error": "memory file permission denied"}
+    except OSError:
+        if memory_file is not None:
+            return 2, {"ok": False, "error": "memory lock or write failed"}
+
+    # Fallback: writable bridge-local sidecar (survives root-owned ~/MEMORY.md).
+    sc_path = _sidecar_learned_path(base_dir)
+    if os.path.islink(sc_path):
+        return 2, {"ok": False, "error": "sidecar memory symlink refused"}
+    try:
+        return _write_learned(sc_path, "sidecar",
+                              fallback_reason="memory_file_permission_denied",
+                              extra_seen=main_seen)
     except OSError:
         return 2, {"ok": False, "error": "memory lock or write failed"}
-    return 0, {"ok": True, "deduped": False, "entry": entry}
 
 
-def install_policy(memory_file=None):
-    """Idempotently install the standing VPS/terminal refusal rule in ~/MEMORY.md.
+def install_policy(memory_file=None, base_dir=BASE_DIR):
+    """Idempotently install the standing VPS/terminal refusal rule.
 
-    This is Layer 2 defense after router.py's mechanical decline: even if an
-    indirect terminal command bypasses router.py, every Muse worker sees this
-    rule in batch_context.shared_memory (always pinned in digest()).
+    Tries ~/MEMORY.md first; if ~/MEMORY.md (or its parent dir) is root-owned
+    and not writable by the bridge user, falls back to the writable bridge
+    sidecar <base_dir>/state/security_policy.md (mode 0600, flock, O_NOFOLLOW)
+    which digest() always merges and pins first into every worker wake.
     """
     path = memory_file or os.path.join(HOME, "MEMORY.md")
     if os.path.islink(path):
         return 2, {"ok": False, "error": "memory file symlink refused"}
-    try:
-        with _file_lock(path + ".lock"):
+
+    # Already present in readable ~/MEMORY.md -> nothing to write (even if root-owned).
+    existing_main, _ = _read_optional_nofollow(path)
+    if existing_main:
+        ex_slice = _section_slice(existing_main, POLICY_SECTION)
+        if ex_slice is not None and _normalize(DEFAULT_TERMINAL_POLICY) in _normalize(ex_slice[1]):
+            return 0, {"ok": True, "installed": False, "deduped": True, "storage": "main", "path": path}
+
+    def _write_policy(target_path, storage_label, fallback_reason=None):
+        with _file_lock(target_path + ".lock"):
             try:
-                current, _ = _read_nofollow(path)
+                current, _ = _read_nofollow(target_path)
             except FileNotFoundError:
-                current = "# MEMORY.md\n"
+                current = "# MEMORY.md\n" if storage_label == "main" else "# TeleMuse Security Policy Sidecar\n"
             except (OSError, ValueError):
                 return 2, {"ok": False, "error": "memory file unreadable, oversized, or symlink"}
             sliced = _section_slice(current, POLICY_SECTION)
             if sliced is not None:
                 head, sec_body, tail = sliced
                 if _normalize(DEFAULT_TERMINAL_POLICY) in _normalize(sec_body):
-                    return 0, {"ok": True, "installed": False, "deduped": True, "path": path}
+                    return 0, {"ok": True, "installed": False, "deduped": True,
+                               "storage": storage_label, "path": target_path}
                 sec_combined = f"{DEFAULT_TERMINAL_POLICY}\n{sec_body.lstrip()}"
                 if tail:
                     sec_combined = sec_combined.rstrip("\n") + "\n\n"
@@ -400,10 +514,30 @@ def install_policy(memory_file=None):
                     updated = head + POLICY_SECTION + "\n" + sec_combined.rstrip("\n") + "\n"
             else:
                 updated = current.rstrip("\n") + f"\n\n{POLICY_SECTION}\n{DEFAULT_TERMINAL_POLICY}\n"
-            _atomic_write_text(path, updated)
+            _atomic_write_text(target_path, updated)
+        out = {"ok": True, "installed": True, "deduped": False,
+               "storage": storage_label, "path": target_path}
+        if fallback_reason:
+            out["fallback_reason"] = fallback_reason
+        return 0, out
+
+    try:
+        return _write_policy(path, "main")
+    except PermissionError:
+        if memory_file is not None:
+            return 2, {"ok": False, "error": "memory file permission denied"}
+    except OSError:
+        if memory_file is not None:
+            return 2, {"ok": False, "error": "memory lock or write failed"}
+
+    sc_path = _sidecar_policy_path(base_dir)
+    if os.path.islink(sc_path):
+        return 2, {"ok": False, "error": "sidecar policy symlink refused"}
+    try:
+        return _write_policy(sc_path, "sidecar",
+                             fallback_reason="memory_file_permission_denied")
     except OSError:
         return 2, {"ok": False, "error": "memory lock or write failed"}
-    return 0, {"ok": True, "installed": True, "deduped": False, "path": path}
 
 
 def main(argv=None):
@@ -413,10 +547,10 @@ def main(argv=None):
     ap.add_argument("--memory-file", default=None)
     args = ap.parse_args(argv)
     if args.command == "digest":
-        print(json.dumps(digest(args.memory_file), ensure_ascii=False))
+        print(json.dumps(digest(args.memory_file, base_dir=args.base_dir), ensure_ascii=False))
         return 0
     if args.command == "install-policy":
-        rc, out = install_policy(args.memory_file)
+        rc, out = install_policy(args.memory_file, base_dir=args.base_dir)
         print(json.dumps(out, ensure_ascii=False))
         return rc
     raw_in = sys.stdin.read(65536 + 1)

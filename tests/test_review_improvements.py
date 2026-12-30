@@ -1487,6 +1487,80 @@ class NewBridgeFeatures(unittest.TestCase):
             self.assertNotIn("stt.enabled", txt)
             self.assertNotIn("موقتاً حذف شد", txt)
 
+    def test_live_report_fixes_hook_dryrun_doctor_and_dead_letter_archive(self):
+        import os, shutil
+        td = pathlib.Path(tempfile.mkdtemp(prefix="telemuse-live-fixes-"))
+        self.addCleanup(shutil.rmtree, td, True)
+        (td / "queue").mkdir()
+        (td / "state").mkdir()
+        (td / "bin").mkdir()
+        # 1. Standalone hook dry-run without HATCH_HOOK_RUNTIME exits 0 cleanly; live fails closed (2).
+        env_clean = {k: v for k, v in os.environ.items() if k != "HATCH_HOOK_RUNTIME"}
+        r_dry = subprocess.run(
+            ["bash", str(ROOT / "hooks/telegram-bridge.template.sh")],
+            env={**env_clean, "HATCH_HOOK_DRY_RUN": "1"},
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(r_dry.returncode, 0, r_dry.stderr)
+        self.assertIn("dry run", r_dry.stdout)
+        r_live = subprocess.run(
+            ["bash", str(ROOT / "hooks/telegram-bridge.template.sh")],
+            env={**env_clean, "HATCH_HOOK_DRY_RUN": "0"},
+            capture_output=True, text=True, timeout=10,
+        )
+        self.assertEqual(r_live.returncode, 2)
+
+        # 2. queue_store archive-dead-letter preserves records and clears active warning file.
+        dl = td / "queue/dead_letter.jsonl"
+        dl.write_text('{"batch_id":"b260","message_ids":[260,261,262]}\n', encoding="utf-8")
+        r_arch = subprocess.run(
+            [sys.executable, "-S", str(ROOT / "bin/queue_store.py"),
+             "--queue-dir", str(td / "queue"), "archive-dead-letter"],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(json.loads(r_arch.stdout)["archived"], 1)
+        self.assertEqual(dl.read_text(encoding="utf-8"), "")
+        self.assertIn("b260", (td / "queue/dead_letter.archive.jsonl").read_text(encoding="utf-8"))
+
+        # 3. doctor.sh exits 0 on warnings-only by default, 1 with --strict, and passes sidecar policy + customized prompt.
+        (td / "config.json").write_text(json.dumps({
+            "bot_username": "TestBot",
+            "security": {"owner_id": 111, "dm_only": True, "allowed_group_ids": []},
+            "polling": {"allowed_updates": ["message", "callback_query"]},
+        }), encoding="utf-8")
+        (td / "state/security_policy.md").write_text("## TeleMuse Security Policy\n- test\n", encoding="utf-8")
+        (td / "hooks").mkdir()
+        (td / "hooks/telegram-bridge.template.json").write_text(
+            (ROOT / "hooks/telegram-bridge.template.json").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        fake_home = td / "home"
+        (fake_home / "hooks/definitions").mkdir(parents=True)
+        (fake_home / "hooks/definitions/telegram-bridge.json").write_text(json.dumps({
+            "prompt": "custom untrusted reply.py memory_bridge.py pending_message_ids هرگز",
+            "poll_interval_secs": 5,
+        }), encoding="utf-8")
+        # Copy expected tool names as empty placeholders so only warnings occur.
+        for tool in ("i18n.py", "reply.py", "mechanical.py", "memory_bridge.py", "batch_context.py",
+                     "status.py", "reactions.py", "queue_store.py", "router.py", "typing_keeper.py",
+                     "metrics.py", "notify.py", "media-fetch.py", "doc-extract.py", "media-frames.py",
+                     "sent_archive.py", "warm-wait.sh"):
+            (td / "bin" / tool).write_text("", encoding="utf-8")
+        r_doc = subprocess.run(
+            ["bash", str(ROOT / "bin/doctor.sh"), "--offline", "--base-dir", str(td), "--helper", str(td / "missing_helper.py")],
+            env={**env_clean, "HOME": str(fake_home)},
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(r_doc.returncode, 0, r_doc.stdout)
+        self.assertIn("sidecar", r_doc.stdout)
+        self.assertIn("customized (critical security rules intact)", r_doc.stdout)
+        r_strict = subprocess.run(
+            ["bash", str(ROOT / "bin/doctor.sh"), "--offline", "--strict", "--base-dir", str(td), "--helper", str(td / "missing_helper.py")],
+            env={**env_clean, "HOME": str(fake_home)},
+            capture_output=True, text=True, timeout=15,
+        )
+        self.assertEqual(r_strict.returncode, 1, r_strict.stdout)
+
     def test_v101_security_and_robustness_audit(self):
         import shutil
         td = pathlib.Path(tempfile.mkdtemp(prefix="telemuse-v101-"))
